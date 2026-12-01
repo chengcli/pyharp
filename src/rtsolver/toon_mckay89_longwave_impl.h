@@ -63,7 +63,7 @@ DISPATCH_MACRO void toon_mckay89_longwave(
   int l = 2 * nlay;
 
   // Constants
-  const int nmu = 5;
+  const int nmu = kToonLongwaveAngles;
   const T twopi = 2.0 * M_PI;
   const T ubari = 0.5;
 
@@ -114,6 +114,14 @@ DISPATCH_MACRO void toon_mckay89_longwave(
   // the output, whose columns sit a whole profile apart in memory.
   auto facc = alloc_strided<T>(work, nlev, wstride);
   auto facc_mid = alloc_strided<T>(work, nlay, wstride);
+  // Attenuation and growing-mode ratio of every angle and layer, to the layer
+  // bottom and to its midpoint, at [m * nlay + k]. Neither depends on the
+  // direction of travel: the downward sweep evaluates them and the upward
+  // sweep reads them back.
+  auto att = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto ratio = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto att_mid = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto ratio_mid = alloc_strided<T>(work, nmu * nlay, wstride);
 
   // Delta-Eddington scaling for longwave: configurable.
   // When enabled (delta_eddington_lw=true), rescale w0, dtau, g as in FMS.
@@ -338,6 +346,11 @@ DISPATCH_MACRO void toon_mckay89_longwave(
                  sigma2[k] * (u * em2_mid + 0.5 * dtau[k] - u);
       facc_mid[k] += mid_dn * wuarr[m];
 
+      att[m * nlay + k] = em2;
+      ratio[m * nlay + k] = down_ratio;
+      att_mid[m * nlay + k] = em2_mid;
+      ratio_mid[m * nlay + k] = down_mid_ratio;
+
       lw_down = lw_next;
       facc[k + 1] += lw_down * wuarr[m];
     }
@@ -369,14 +382,14 @@ DISPATCH_MACRO void toon_mckay89_longwave(
     }
     facc[nlev - 1] += lw_up * wuarr[m];
     for (int k = nlay - 1; k >= 0; k--) {
-      T em2 = exp(-dtau[k] / u);
+      // e^-(dtau / mu), as the downward sweep evaluated it
+      T em2 = att[m * nlay + k];
       T em3 = Em[k] * em2;
-      T l_u_m1 = lam[k] * u - 1.0;
       T l_u_p1 = lam[k] * u + 1.0;
 
       // the growing mode: g (e^-a - e^-(lam dtau)) / (lam mu - 1), g at the
       // bottom
-      T up_ratio = longwave_resonant_ratio(l_u_m1, dtau[k] / u, em2);
+      T up_ratio = ratio[m * nlay + k];
       T lw_next = lw_up * em2 + g[k] * up_ratio +
                   (h[k] / l_u_p1) * (1.0 - em3) + alpha1[k] * (1.0 - em2) +
                   alpha2[k] * (u - (dtau[k] + u) * em2);
@@ -384,10 +397,9 @@ DISPATCH_MACRO void toon_mckay89_longwave(
       // upward flux at the MIDPOINT of layer k (half-layer optical depth),
       // propagated up from the lower-interface level intensity lw_up.
       // (PICASO get_thermal_1d flux_plus_mdpt; vars: g=G, h=H.)
-      T em2_mid = exp(-0.5 * dtau[k] / u);
+      T em2_mid = att_mid[m * nlay + k];
       // ... and to the midpoint: g (e^-a/2 - e^-(lam dtau / 2)) / (lam mu - 1)
-      T up_mid_ratio =
-          longwave_resonant_ratio(l_u_m1, static_cast<T>(0.5) * dtau[k] / u);
+      T up_mid_ratio = ratio_mid[m * nlay + k];
       T mid_up = lw_up * em2_mid + g[k] * up_mid_ratio +
                  (h[k] / l_u_p1) * (em1_mid[k] - Em[k] * em2_mid) +
                  alpha1[k] * (1.0 - em2_mid) +

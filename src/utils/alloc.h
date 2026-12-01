@@ -86,6 +86,10 @@ DISPATCH_MACRO inline StridedArray<U> alloc_strided(char*& cursor, size_t count,
   return StridedArray<U>{out, stride};
 }
 
+// Angles of the longwave Gaussian quadrature: the kernel and its workspace
+// must agree on it.
+constexpr int kToonLongwaveAngles = 5;
+
 template <typename T>
 size_t toon89_lw_space(int nlay) {
   size_t bytes = 0;
@@ -93,6 +97,7 @@ size_t toon89_lw_space(int nlay) {
     bytes = static_cast<size_t>(align_up(bytes, align)) + nbytes;
   };
   int nlev = nlay + 1;
+  int nang = kToonLongwaveAngles * nlay;
 
   bump(alignof(T), nlay * sizeof(T));        // dtau
   bump(alignof(T), nlev * sizeof(T));        // tau
@@ -127,6 +132,10 @@ size_t toon89_lw_space(int nlay) {
   bump(alignof(T), nlay * sizeof(T));        // em1_mid
   bump(alignof(T), nlev * sizeof(T));        // facc
   bump(alignof(T), nlay * sizeof(T));        // facc_mid
+  bump(alignof(T), nang * sizeof(T));        // att
+  bump(alignof(T), nang * sizeof(T));        // ratio
+  bump(alignof(T), nang * sizeof(T));        // att_mid
+  bump(alignof(T), nang * sizeof(T));        // ratio_mid
 
   return bytes;
 }
