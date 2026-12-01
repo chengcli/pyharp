@@ -3,6 +3,10 @@
 // C/C++
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
+
+// base
+#include <configure.h>
 
 // disort
 #include <disort/index.h>
@@ -47,6 +51,31 @@ template <typename T>
 DISPATCH_MACRO T nan_clamp(T x, T lo, T hi) {
   if (x != x) return x;
   return x < lo ? lo : (x > hi ? hi : x);
+}
+
+//! Henyey-Greenstein moments g^k, k = 1 to nmom, as henyey_greenstein forms
+//! them.
+/*!
+ * The device multiplies repeatedly, as henyey_greenstein does on CUDA. On the
+ * host henyey_greenstein takes torch::cumprod, whose CPU kernel accumulates
+ * float in double and rounds each moment once, so do the same here.
+ */
+template <typename T>
+DISPATCH_MACRO void henyey_greenstein_row(T* out, T g, int nmom) {
+#if defined(__CUDA_ARCH__)
+  T moment = g;
+  for (int k = 0; k < nmom; ++k) {
+    if (k > 0) moment = rn_mul(moment, g);
+    out[k] = moment;
+  }
+#else
+  using Acc = std::conditional_t<std::is_same<T, float>::value, double, T>;
+  Acc product = Acc(1);
+  for (int k = 0; k < nmom; ++k) {
+    product *= static_cast<Acc>(g);
+    out[k] = static_cast<T>(product);
+  }
+#endif
 }
 
 //! c0 + c1 d + c2 d^2 + c3 d^3, summed left to right.
@@ -111,23 +140,7 @@ DISPATCH_MACRO bool fu_ice_row(T* out, T const* row, T d, T iwc, int nmom,
 
   out[disort::IEX] = rn_mul(ext, iwc);
   out[disort::ISS] = ssa;
-  // Henyey-Greenstein moments g^k. The device multiplies repeatedly, as
-  // henyey_greenstein does on CUDA. On the host henyey_greenstein takes
-  // torch::cumprod, whose CPU kernel accumulates float in double and rounds
-  // each moment once, so do the same here.
-#if defined(__CUDA_ARCH__)
-  T moment = g;
-  for (int k = 0; k < nmom; ++k) {
-    if (k > 0) moment = rn_mul(moment, g);
-#else
-  using Acc = std::conditional_t<std::is_same<T, float>::value, double, T>;
-  Acc product = Acc(1);
-  for (int k = 0; k < nmom; ++k) {
-    product *= static_cast<Acc>(g);
-    T const moment = static_cast<T>(product);
-#endif
-    out[disort::IPM + k] = moment;
-  }
+  henyey_greenstein_row(out + disort::IPM, g, nmom);
 
   bool const finite_ext =
       ext == ext && ext != T(INFINITY) && ext != T(-INFINITY) && ext >= T(0);
