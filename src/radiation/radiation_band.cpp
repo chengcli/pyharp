@@ -342,8 +342,12 @@ torch::Tensor RadiationBandImpl::forward(
 
   // Sum the attenuation, the attenuation-weighted single scattering albedo
   // and the attenuation- and albedo-weighted phase moments over the sources.
+  // The attenuation is summed in its own array, one value per cell, so that
+  // an absorbing source does not pass over every property row; the rows
+  // receive it below, as optical thickness.
+  auto extinction = torch::zeros(prop.sizes().slice(0, 3), prop.options());
   for (auto& [aname, a] : opacities) {
-    accumulate_opacity(prop, a.forward(conc, *kwargs));
+    accumulate_opacity(extinction, prop, a.forward(conc, *kwargs));
     if (options->verbose()) {
       std::cout << "  Calculating opacity contribution from: " << aname
                 << std::endl;
@@ -362,7 +366,7 @@ torch::Tensor RadiationBandImpl::forward(
   // distance from unity.
   auto const ssa_margin =
       prop.scalar_type() == torch::kFloat64 ? 1.0e-12 : 1.0e-6;
-  finish_band_properties(prop, dz, 1.0 - ssa_margin);
+  finish_band_properties(prop, extinction, dz, 1.0 - ssa_margin);
   if (options->verbose()) {
     std::cout << "  Averaged the optical properties and converted attenuation "
                  "coefficients to optical thickness."
