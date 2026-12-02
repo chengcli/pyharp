@@ -17,7 +17,6 @@
 #include <harp/utils/find_resource.hpp>
 #include <harp/utils/read_data_tensor.hpp>
 
-#include "scattering_functions.hpp"
 #include "water_liquid_mie.hpp"
 #include "water_liquid_mie_dispatch.hpp"
 #include "water_liquid_mie_impl.h"
@@ -146,39 +145,34 @@ void call_water_liquid_mie_efficiency_cpu(at::TensorIterator& iter,
       });
 }
 
-void call_water_liquid_mie_assemble_cpu(at::TensorIterator& iter,
-                                        double molecular_weight) {
+void call_water_liquid_mie_fill_cpu(at::TensorIterator& iter,
+                                    at::Tensor const& table, int64_t nre,
+                                    int nmom, double molecular_weight) {
   AT_DISPATCH_FLOATING_TYPES(
-      iter.dtype(), "call_water_liquid_mie_assemble_cpu", [&] {
+      iter.dtype(), "call_water_liquid_mie_fill_cpu", [&] {
         int const grain_size = iter.numel() / at::get_num_threads();
+        auto entries = table.data_ptr<scalar_t>();
+        auto const weight = static_cast<scalar_t>(molecular_weight);
         iter.for_each(
             [&](char** data, const int64_t* strides, int64_t n) {
               for (int64_t i = 0; i < n; ++i) {
-                auto extinction =
+                auto out =
                     reinterpret_cast<scalar_t*>(data[0] + i * strides[0]);
-                auto single_scattering_albedo =
-                    reinterpret_cast<scalar_t*>(data[1] + i * strides[1]);
-                auto g = reinterpret_cast<scalar_t*>(data[2] + i * strides[2]);
-                auto conc =
-                    reinterpret_cast<scalar_t*>(data[3] + i * strides[3]);
-                auto re = reinterpret_cast<scalar_t*>(data[4] + i * strides[4]);
-                auto density =
-                    reinterpret_cast<scalar_t*>(data[5] + i * strides[5]);
-                auto qext =
-                    reinterpret_cast<scalar_t*>(data[6] + i * strides[6]);
-                auto qsca =
-                    reinterpret_cast<scalar_t*>(data[7] + i * strides[7]);
-                auto gq = reinterpret_cast<scalar_t*>(data[8] + i * strides[8]);
-                auto status =
-                    reinterpret_cast<scalar_t*>(data[9] + i * strides[9]);
-                MieEfficiencyDevice<scalar_t> const mie{
-                    *qext, *qsca, *gq, static_cast<int>(*status)};
-                auto const properties = water_liquid_mie_properties_from(
-                    *conc, *re, *density,
-                    static_cast<scalar_t>(molecular_weight), mie);
-                *extinction = properties.extinction;
-                *single_scattering_albedo = properties.single_scattering_albedo;
-                *g = properties.g;
+                auto invalid =
+                    reinterpret_cast<uint8_t*>(data[1] + i * strides[1]);
+                auto wave =
+                    *reinterpret_cast<int64_t const*>(data[2] + i * strides[2]);
+                auto radius =
+                    *reinterpret_cast<int64_t const*>(data[3] + i * strides[3]);
+                auto conc = *reinterpret_cast<scalar_t const*>(data[4] +
+                                                               i * strides[4]);
+                auto re = *reinterpret_cast<scalar_t const*>(data[5] +
+                                                             i * strides[5]);
+                auto density = *reinterpret_cast<scalar_t const*>(
+                    data[6] + i * strides[6]);
+                *invalid = water_liquid_mie_row(
+                    out, entries + (wave * nre + radius) * mie_entry::kWidth,
+                    conc, re, density, weight, nmom);
               }
             },
             grain_size);
@@ -190,11 +184,11 @@ void call_water_liquid_mie_assemble_cpu(at::TensorIterator& iter,
 namespace at::native {
 
 DEFINE_DISPATCH(call_water_liquid_mie_efficiency);
-DEFINE_DISPATCH(call_water_liquid_mie_assemble);
+DEFINE_DISPATCH(call_water_liquid_mie_fill);
 REGISTER_ALL_CPU_DISPATCH(call_water_liquid_mie_efficiency,
                           &harp::call_water_liquid_mie_efficiency_cpu);
-REGISTER_ALL_CPU_DISPATCH(call_water_liquid_mie_assemble,
-                          &harp::call_water_liquid_mie_assemble_cpu);
+REGISTER_ALL_CPU_DISPATCH(call_water_liquid_mie_fill,
+                          &harp::call_water_liquid_mie_fill_cpu);
 
 }  // namespace at::native
 
@@ -349,50 +343,31 @@ torch::Tensor MieWaterLiquidImpl::forward(
   at::native::call_water_liquid_mie_efficiency(efficiency_iter.device_type(),
                                                efficiency_iter, max_order);
 
-  auto const shape = std::vector<int64_t>{nwave, ncol, nlyr};
-  auto spread = [&](torch::Tensor const& q) {
-    return q.index_select(1, re_index).view(shape);
-  };
-  auto extinction = torch::empty(shape, conc.options());
-  auto single_scattering_albedo = torch::empty(shape, conc.options());
-  auto g = torch::empty(shape, conc.options());
-  auto const conc_view = liquid_conc.view({1, ncol, nlyr}).expand(shape);
-  auto const re_view = re.view({1, ncol, nlyr}).expand(shape);
-  auto const density_view = density.view({1, ncol, nlyr}).expand(shape);
-  auto const qext_cell = spread(qext);
-  auto const qsca_cell = spread(qsca);
-  auto const g_cell = spread(gq);
-  auto const status_cell = spread(status);
+  // Each cell reads the efficiencies of its own radius from one table, so
+  // nothing the size of the result is formed besides the result.
+  auto const table = torch::stack({qext, qsca, gq, status}, -1).contiguous();
+  int const nmom = options->nmom();
+  auto result = torch::empty({nwave, ncol, nlyr, 2 + nmom}, conc.options());
+  auto invalid =
+      torch::empty({nwave, ncol, nlyr}, conc.options().dtype(torch::kUInt8));
+  auto wave_index = torch::arange(nwave, conc.options().dtype(torch::kLong))
+                        .view({nwave, 1, 1});
   auto iter = at::TensorIteratorConfig()
-                  .add_output(extinction)
-                  .add_output(single_scattering_albedo)
-                  .add_output(g)
-                  .add_input(conc_view)
-                  .add_input(re_view)
-                  .add_input(density_view)
-                  .add_input(qext_cell)
-                  .add_input(qsca_cell)
-                  .add_input(g_cell)
-                  .add_input(status_cell)
                   .check_all_same_dtype(false)
+                  .resize_outputs(false)
+                  .add_owned_output(result.select(-1, disort::IEX))
+                  .add_output(invalid)
+                  .add_owned_input(wave_index)
+                  .add_owned_input(re_index.view({1, ncol, nlyr}))
+                  .add_owned_input(liquid_conc.view({1, ncol, nlyr}))
+                  .add_owned_input(re.view({1, ncol, nlyr}))
+                  .add_owned_input(density.view({1, ncol, nlyr}))
                   .build();
-  at::native::call_water_liquid_mie_assemble(iter.device_type(), iter,
-                                             molecular_weight);
+  at::native::call_water_liquid_mie_fill(iter.device_type(), iter, table, nre,
+                                         nmom, molecular_weight);
 
-  auto result =
-      torch::empty({nwave, ncol, nlyr, 2 + options->nmom()}, conc.options());
-  result.select(-1, disort::IEX).copy_(extinction);
-  result.select(-1, disort::ISS).copy_(single_scattering_albedo);
-  // The Mie series supplies the asymmetry factor g. Until the full Mie phase
-  // function is projected directly, use HG moments beta_l = g^l; beta_0 = 1
-  // is implicit, so the stored sequence begins with beta_1 = g.
-  result.narrow(-1, disort::IPM, options->nmom())
-      .copy_(henyey_greenstein(options->nmom(), g));
-
-  TORCH_CHECK(
-      torch::all(torch::isfinite(result)).item<bool>() &&
-          torch::all(result.select(-1, disort::IEX) >= 0.0).item<bool>(),
-      "Mie water-liquid returned invalid optical properties");
+  TORCH_CHECK(!torch::any(invalid).item<bool>(),
+              "Mie water-liquid returned invalid optical properties");
   return result;
 }
 

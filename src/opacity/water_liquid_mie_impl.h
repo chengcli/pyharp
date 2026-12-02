@@ -8,8 +8,13 @@
 // base
 #include <configure.h>
 
+// disort
+#include <disort/index.h>
+
 // harp
 #include <harp/math/complex.h>
+
+#include "cloud_kernels_impl.h"
 
 namespace harp {
 
@@ -341,6 +346,49 @@ DISPATCH_MACRO WaterLiquidMieProperties<T> water_liquid_mie_properties_from(
                         static_cast<T>(1))
           : static_cast<T>(0);
   return {extinction, single_scattering_albedo, mie.g};
+}
+
+//! Layout of one (wavelength, radius) entry of the Mie efficiency table.
+namespace mie_entry {
+constexpr int kQext = 0;
+constexpr int kQsca = 1;
+constexpr int kAsym = 2;
+constexpr int kStatus = 3;  // nonzero where the series did not converge
+constexpr int kWidth = 4;
+}  // namespace mie_entry
+
+//! Liquid-water optical properties of one cell at one wavelength.
+/*!
+ * \param out the cell's row (extinction, albedo, nmom phase moments)
+ * \param entry Mie efficiencies of the cell's radius at this wavelength, see
+ *        namespace mie_entry
+ * \return true when a property is not finite or the extinction is negative
+ */
+template <typename T>
+DISPATCH_MACRO bool water_liquid_mie_row(T* out, T const* entry, T molar_conc,
+                                         T radius_um, T density,
+                                         T molecular_weight, int nmom) {
+  MieEfficiencyDevice<T> const efficiency{
+      entry[mie_entry::kQext], entry[mie_entry::kQsca], entry[mie_entry::kAsym],
+      static_cast<int>(entry[mie_entry::kStatus])};
+  auto const properties = water_liquid_mie_properties_from(
+      molar_conc, radius_um, density, molecular_weight, efficiency);
+  out[disort::IEX] = properties.extinction;
+  out[disort::ISS] = properties.single_scattering_albedo;
+  // The Mie series supplies the asymmetry factor g. Until the full Mie phase
+  // function is projected directly, use HG moments beta_l = g^l; beta_0 = 1
+  // is implicit, so the stored sequence begins with beta_1 = g.
+  henyey_greenstein_row(out + disort::IPM, properties.g, nmom);
+
+  auto finite = [](T x) {
+    return x == x && x != T(INFINITY) && x != T(-INFINITY);
+  };
+  bool valid = finite(out[disort::IEX]) && out[disort::IEX] >= T(0) &&
+               finite(out[disort::ISS]);
+  for (int k = 0; k < nmom; ++k) {
+    valid = valid && finite(out[disort::IPM + k]);
+  }
+  return !valid;
 }
 
 template <typename T>
