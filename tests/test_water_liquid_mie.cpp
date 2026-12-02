@@ -194,3 +194,43 @@ TEST_P(DeviceTest, MieWaterLiquidMatchesCpuReference) {
   auto expected = cpu_cloud->forward(cpu_conc, cpu_atm);
   EXPECT_TRUE(torch::allclose(result.cpu(), expected, 1.0e-5, 1.0e-7));
 }
+
+// A field of several radii, some repeated and out of order, with droplet-free
+// cells among them: every cell returns what that cell alone returns, so each
+// one reads the efficiencies of its own radius.
+TEST_P(DeviceTest, MieWaterLiquidEveryCellReadsItsOwnRadius) {
+  harp::species_weights = {18.01528e-3};
+  int const nmom = 3;
+  harp::MieWaterLiquid cloud(mie_options(nmom));
+
+  auto tensor_options = torch::TensorOptions().dtype(dtype).device(device);
+  auto conc = torch::tensor({{{0.01}, {0.0}, {0.03}}, {{0.02}, {0.01}, {0.0}}},
+                            tensor_options);
+  auto re =
+      torch::tensor({{14.0, 4.0, 7.5}, {4.0, 20.0, 14.0}}, tensor_options);
+  std::map<std::string, torch::Tensor> atm;
+  atm["wavelength"] = torch::tensor({0.5, 2.0, 11.0}, tensor_options);
+  atm["re"] = re;
+
+  auto result = cloud->forward(conc, atm);
+  ASSERT_EQ(result.sizes(), torch::IntArrayRef({3, 2, 3, 2 + nmom}));
+
+  for (int col = 0; col < 2; ++col) {
+    for (int lyr = 0; lyr < 3; ++lyr) {
+      std::map<std::string, torch::Tensor> cell_atm;
+      cell_atm["wavelength"] = atm["wavelength"];
+      cell_atm["re"] = re[col][lyr];
+      auto alone = cloud->forward(conc[col][lyr].view({1, 1, 1}), cell_atm);
+      auto cell = result.select(1, col).select(1, lyr);
+      EXPECT_TRUE(torch::equal(cell, alone.view({3, 2 + nmom})))
+          << "column " << col << ", layer " << lyr;
+      if (conc[col][lyr].item<double>() == 0.0) {
+        EXPECT_TRUE(torch::all(cell == 0.0).item<bool>())
+            << "column " << col << ", layer " << lyr;
+      } else {
+        EXPECT_TRUE(torch::all(cell.select(-1, 0) > 0.0).item<bool>())
+            << "column " << col << ", layer " << lyr;
+      }
+    }
+  }
+}

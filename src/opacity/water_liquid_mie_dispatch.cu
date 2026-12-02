@@ -45,34 +45,31 @@ void call_water_liquid_mie_efficiency_cuda(at::TensorIterator& iter,
       });
 }
 
-void call_water_liquid_mie_assemble_cuda(at::TensorIterator& iter,
-                                         double molecular_weight) {
+void call_water_liquid_mie_fill_cuda(at::TensorIterator& iter,
+                                      at::Tensor const& table, int64_t nre,
+                                      int nmom, double molecular_weight) {
   at::cuda::CUDAGuard device_guard(iter.device());
 
   AT_DISPATCH_FLOATING_TYPES(
-      iter.dtype(), "call_water_liquid_mie_assemble_cuda", [&] {
-        native::gpu_kernel<10>(
-            iter, [=] GPU_LAMBDA(char* const data[10], unsigned int strides[10]) {
-              auto extinction =
-                  reinterpret_cast<scalar_t*>(data[0] + strides[0]);
-              auto single_scattering_albedo =
-                  reinterpret_cast<scalar_t*>(data[1] + strides[1]);
-              auto g = reinterpret_cast<scalar_t*>(data[2] + strides[2]);
-              auto conc = reinterpret_cast<scalar_t*>(data[3] + strides[3]);
-              auto re = reinterpret_cast<scalar_t*>(data[4] + strides[4]);
-              auto density = reinterpret_cast<scalar_t*>(data[5] + strides[5]);
-              auto qext = reinterpret_cast<scalar_t*>(data[6] + strides[6]);
-              auto qsca = reinterpret_cast<scalar_t*>(data[7] + strides[7]);
-              auto gq = reinterpret_cast<scalar_t*>(data[8] + strides[8]);
-              auto status = reinterpret_cast<scalar_t*>(data[9] + strides[9]);
-              MieEfficiencyDevice<scalar_t> const mie{
-                  *qext, *qsca, *gq, static_cast<int>(*status)};
-              auto const properties = water_liquid_mie_properties_from(
-                  *conc, *re, *density,
-                  static_cast<scalar_t>(molecular_weight), mie);
-              *extinction = properties.extinction;
-              *single_scattering_albedo = properties.single_scattering_albedo;
-              *g = properties.g;
+      iter.dtype(), "call_water_liquid_mie_fill_cuda", [&] {
+        auto entries = table.data_ptr<scalar_t>();
+        auto const weight = static_cast<scalar_t>(molecular_weight);
+        native::gpu_kernel<7>(
+            iter, [=] GPU_LAMBDA(char* const data[7], unsigned int strides[7]) {
+              auto out = reinterpret_cast<scalar_t*>(data[0] + strides[0]);
+              auto invalid = reinterpret_cast<uint8_t*>(data[1] + strides[1]);
+              auto wave =
+                  *reinterpret_cast<int64_t const*>(data[2] + strides[2]);
+              auto radius =
+                  *reinterpret_cast<int64_t const*>(data[3] + strides[3]);
+              auto conc =
+                  *reinterpret_cast<scalar_t const*>(data[4] + strides[4]);
+              auto re = *reinterpret_cast<scalar_t const*>(data[5] + strides[5]);
+              auto density =
+                  *reinterpret_cast<scalar_t const*>(data[6] + strides[6]);
+              *invalid = water_liquid_mie_row(
+                  out, entries + (wave * nre + radius) * mie_entry::kWidth,
+                  conc, re, density, weight, nmom);
             });
       });
 }
@@ -83,7 +80,7 @@ namespace at::native {
 
 REGISTER_CUDA_DISPATCH(call_water_liquid_mie_efficiency,
                        &harp::call_water_liquid_mie_efficiency_cuda);
-REGISTER_CUDA_DISPATCH(call_water_liquid_mie_assemble,
-                       &harp::call_water_liquid_mie_assemble_cuda);
+REGISTER_CUDA_DISPATCH(call_water_liquid_mie_fill,
+                       &harp::call_water_liquid_mie_fill_cuda);
 
 }  // namespace at::native
