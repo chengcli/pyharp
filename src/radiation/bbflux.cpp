@@ -2,8 +2,16 @@
 #include <cfloat>
 #include <limits>
 
+// torch
+#include <ATen/Dispatch.h>
+#include <ATen/ExpandUtils.h>
+#include <ATen/TensorIterator.h>
+#include <ATen/native/DispatchStub.h>
+
 // harp
 #include "bbflux.hpp"
+#include "planck_band_dispatch.hpp"
+#include "planck_band_impl.h"
 
 namespace harp {
 
@@ -20,12 +28,9 @@ constexpr double kSigma = 5.670374419184429e-8;
 // W m^-2 sr^-1 (cm^-1)^-4: 2 h c^2 [W m^2 sr^-1] times 1e8
 constexpr double kC1 = 1.1910429723971884e-8;
 
-// Switch between the two series of the band Planck function, in v = c2 nu / T
-constexpr double kVcut = 1.5;
-
-// Terms kept of the exponential series; the first neglected one is below
-// 1e-12 of sigma T^4 / pi at the switch
-constexpr int kNexp = 16;
+// The series switch and length, shared with the fused kernel
+constexpr double kVcut = kPlanckVcut;
+constexpr int kNexp = kPlanckNexp;
 
 //! Fraction of sigma T^4 / pi emitted below v, power series (Bernoulli
 //! numbers up to B14, first neglected term 6e-12 at v = 1.5)
@@ -91,6 +96,75 @@ torch::Tensor planck_band_fraction(torch::Tensor const& v1,
                       torch::where(small1, 1.0 - p1 - d2, d1 - d2));
 }
 
+bool tracks_gradient(torch::Tensor const& t) {
+  return (torch::GradMode::is_enabled() && t.requires_grad()) ||
+         t._fw_grad(/*level=*/0).defined();
+}
+
+// The fused kernel carries no autograd graph and reads one dtype, so it
+// takes floating CPU or CUDA temperatures that nothing is differentiating.
+bool planck_kernel_takes(torch::Tensor const& temp) {
+  auto const dtype = temp.scalar_type();
+  return (temp.device().is_cpu() || temp.device().is_cuda()) &&
+         (dtype == torch::kFloat32 || dtype == torch::kFloat64) &&
+         !tracks_gradient(temp);
+}
+
+void call_planck_band_cpu(at::TensorIterator& iter, double conc, double scale) {
+  AT_DISPATCH_FLOATING_TYPES(iter.dtype(), "planck_band_cpu", [&] {
+    auto const c = static_cast<scalar_t>(conc);
+    auto const s = static_cast<scalar_t>(scale);
+    iter.for_each([&](char** data, const int64_t* strides, int64_t n) {
+      for (int64_t i = 0; i < n; ++i) {
+        auto out = reinterpret_cast<scalar_t*>(data[0] + i * strides[0]);
+        auto a1 = *reinterpret_cast<scalar_t const*>(data[1] + i * strides[1]);
+        auto a2 = *reinterpret_cast<scalar_t const*>(data[2] + i * strides[2]);
+        auto temp =
+            *reinterpret_cast<scalar_t const*>(data[3] + i * strides[3]);
+        *out = planck_band_element(a1, a2, temp, c, s);
+      }
+    });
+  });
+}
+
+//! Band radiance in one pass over the output, or an undefined tensor when
+//! the tensor expression has to be used instead.
+/*!
+ * The tensor expression evaluates both series for both edges of every
+ * element, some four hundred passes over the output, each into a new tensor.
+ * The kernel evaluates, per element, only the series each edge needs.
+ *
+ * \param a1 c2 times the lower wavenumber, broadcastable against \p temp
+ * \param a2 c2 times the upper wavenumber, broadcastable against \p temp
+ */
+torch::Tensor planck_band_fused(torch::Tensor const& a1,
+                                torch::Tensor const& a2,
+                                torch::Tensor const& temp) {
+  if (!planck_kernel_takes(temp)) return {};
+  for (auto const* a : {&a1, &a2}) {
+    if (a->device() != temp.device() ||
+        a->scalar_type() != temp.scalar_type() || tracks_gradient(*a)) {
+      return {};
+    }
+  }
+
+  auto shape =
+      at::infer_size(at::infer_size(a1.sizes(), a2.sizes()), temp.sizes());
+  auto out = torch::empty(shape, temp.options());
+  if (out.numel() == 0) return out;
+
+  auto iter = at::TensorIteratorConfig()
+                  .resize_outputs(false)
+                  .add_owned_output(out)
+                  .add_owned_input(a1)
+                  .add_owned_input(a2)
+                  .add_owned_input(temp)
+                  .build();
+  at::native::call_planck_band(iter.device_type(), iter,
+                               15.0 / std::pow(M_PI, 4), kSigma / M_PI);
+  return out;
+}
+
 //! Planck radiance per wavenumber at wavenumber wn [W m^-2 sr^-1 (cm^-1)^-1]
 template <typename W, typename T>
 torch::Tensor planck_radiance(W const& wn, T const& temp) {
@@ -121,6 +195,13 @@ torch::Tensor bbflux_wavenumber(double wn1, double wn2, torch::Tensor temp) {
     return planck_radiance(torch::full_like(temp, wn1), temp);
   }
 
+  if (planck_kernel_takes(temp)) {
+    auto fused =
+        planck_band_fused(torch::full({}, kC2 * wn1, temp.options()),
+                          torch::full({}, kC2 * wn2, temp.options()), temp);
+    if (fused.defined()) return fused;
+  }
+
   auto ans = planck_band_fraction(kC2 * wn1 / temp, kC2 * wn2 / temp);
   return ans * (kSigma / M_PI) * torch::pow(temp, 4);
 }
@@ -136,8 +217,11 @@ torch::Tensor bbflux_wavenumber(torch::Tensor wn1, torch::Tensor wn2,
 
   // Equal edges give the radiance per wavenumber at that wavenumber, element
   // by element
-  auto band = planck_band_fraction(kC2 * wn1 / temp, kC2 * wn2 / temp) *
-              (kSigma / M_PI) * torch::pow(temp, 4);
+  auto band = planck_band_fused(kC2 * wn1, kC2 * wn2, temp);
+  if (!band.defined()) {
+    band = planck_band_fraction(kC2 * wn1 / temp, kC2 * wn2 / temp) *
+           (kSigma / M_PI) * torch::pow(temp, 4);
+  }
   auto equal = wn1 == wn2;
   if (!equal.any().item<bool>()) return band;
   return torch::where(equal, planck_radiance(wn1, temp), band);
@@ -167,3 +251,10 @@ torch::Tensor bbflux_wavelength(torch::Tensor wave, double temp, int ncol) {
 }
 
 }  // namespace harp
+
+namespace at::native {
+
+DEFINE_DISPATCH(call_planck_band);
+REGISTER_ALL_CPU_DISPATCH(call_planck_band, &harp::call_planck_band_cpu);
+
+}  // namespace at::native
