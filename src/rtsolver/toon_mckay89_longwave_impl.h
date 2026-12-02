@@ -54,6 +54,13 @@ DISPATCH_MACRO T longwave_resonant_ratio(T delta, T a, T exp_neg_a) {
   return a * (m == a ? exp_neg_a : exp(-m)) * longwave_exprel(-fabs(delta * a));
 }
 
+// A layer this weakly scattering is solved as purely absorbing: its two-stream
+// amplitudes are set to zero.
+template <typename T>
+DISPATCH_MACRO bool longwave_absorbing(T w0) {
+  return w0 <= 1e-4;
+}
+
 template <typename T>
 DISPATCH_MACRO void toon_mckay89_longwave(
     int nlay, const T* be, const T* prop, T a_surf_in, T bsurf_in,
@@ -63,7 +70,7 @@ DISPATCH_MACRO void toon_mckay89_longwave(
   int l = 2 * nlay;
 
   // Constants
-  const int nmu = 5;
+  const int nmu = kToonLongwaveAngles;
   const T twopi = 2.0 * M_PI;
   const T ubari = 0.5;
 
@@ -114,6 +121,14 @@ DISPATCH_MACRO void toon_mckay89_longwave(
   // the output, whose columns sit a whole profile apart in memory.
   auto facc = alloc_strided<T>(work, nlev, wstride);
   auto facc_mid = alloc_strided<T>(work, nlay, wstride);
+  // Attenuation and growing-mode ratio of every angle and layer, to the layer
+  // bottom and to its midpoint, at [m * nlay + k]. Neither depends on the
+  // direction of travel: the downward sweep evaluates them and the upward
+  // sweep reads them back.
+  auto att = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto ratio = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto att_mid = alloc_strided<T>(work, nmu * nlay, wstride);
+  auto ratio_mid = alloc_strided<T>(work, nmu * nlay, wstride);
 
   // Delta-Eddington scaling for longwave: configurable.
   // When enabled (delta_eddington_lw=true), rescale w0, dtau, g as in FMS.
@@ -129,6 +144,15 @@ DISPATCH_MACRO void toon_mckay89_longwave(
       dtau[i] = DTAU_IN(i);
       hg[i] = G_IN(i);
     }
+  }
+
+  // The two-stream solution enters the fluxes only through the amplitudes g,
+  // h, xj and xk, which are zero in an absorbing layer. A column without a
+  // scattering layer therefore never reads it, nor e^-(lam dtau), and both are
+  // skipped: every term they appear in is multiplied by one of those zeros.
+  bool scattering = false;
+  for (int k = 0; k < nlay; k++) {
+    if (!longwave_absorbing(w0[k])) scattering = true;
   }
 
   tau[0] = 0.0;
@@ -164,7 +188,7 @@ DISPATCH_MACRO void toon_mckay89_longwave(
     // e^-(lam dtau): the only exponential of the layer solution, for any
     // optical thickness (no clip). The growing mode is carried by its value at
     // the layer bottom, K = k1 e^(lam dtau), so nothing grows.
-    Em[k] = exp(-lam[k] * dtau[k]);
+    Em[k] = scattering ? exp(-lam[k] * dtau[k]) : static_cast<T>(0);
   }
 
   // Top boundary: controlled by top_emission_flag
@@ -207,60 +231,64 @@ DISPATCH_MACRO void toon_mckay89_longwave(
   // plus the particular solution C+-. Continuity of F+ and F- at each
   // interface, combined to remove one unknown at either end (as in Toon et al.
   // 1989), keeps the system tridiagonal, and only e appears in it.
-  Af[0] = 0.0;
-  Bf[0] = gam[0] * Em[0] + 1.0;
-  Cf[0] = gam[0] * Em[0] - 1.0;
-  Df[0] = Btop - Cmm1[0];
+  if (scattering) {
+    Af[0] = 0.0;
+    Bf[0] = gam[0] * Em[0] + 1.0;
+    Cf[0] = gam[0] * Em[0] - 1.0;
+    Df[0] = Btop - Cmm1[0];
 
-  for (int j = 0; j < nlay - 1; j++) {
-    T const P1 = 1.0 + gam[j] * Em[j], P2 = 1.0 - gam[j] * Em[j];
-    T const P3 = gam[j] + Em[j], P4 = gam[j] - Em[j];
-    T const Q1 = Em[j + 1] + gam[j + 1], Q2 = Em[j + 1] - gam[j + 1];
-    T const Q3 = gam[j + 1] * Em[j + 1] + 1.0;
-    T const Q4 = gam[j + 1] * Em[j + 1] - 1.0;
-    T const r1 = Cpm1[j + 1] - Cp[j];
-    T const r2 = Cmm1[j + 1] - Cm[j];
+    for (int j = 0; j < nlay - 1; j++) {
+      T const P1 = 1.0 + gam[j] * Em[j], P2 = 1.0 - gam[j] * Em[j];
+      T const P3 = gam[j] + Em[j], P4 = gam[j] - Em[j];
+      T const Q1 = Em[j + 1] + gam[j + 1], Q2 = Em[j + 1] - gam[j + 1];
+      T const Q3 = gam[j + 1] * Em[j + 1] + 1.0;
+      T const Q4 = gam[j + 1] * Em[j + 1] - 1.0;
+      T const r1 = Cpm1[j + 1] - Cp[j];
+      T const r2 = Cmm1[j + 1] - Cm[j];
 
-    // F+ and F- continuity without Y2 of layer j + 1
-    int i = 2 * j + 1;
-    Af[i] = Q4 * P1 - Q2 * P3;
-    Bf[i] = Q4 * P2 - Q2 * P4;
-    Cf[i] = Q2 * Q3 - Q4 * Q1;
-    Df[i] = Q4 * r1 - Q2 * r2;
+      // F+ and F- continuity without Y2 of layer j + 1
+      int i = 2 * j + 1;
+      Af[i] = Q4 * P1 - Q2 * P3;
+      Bf[i] = Q4 * P2 - Q2 * P4;
+      Cf[i] = Q2 * Q3 - Q4 * Q1;
+      Df[i] = Q4 * r1 - Q2 * r2;
 
-    // ... and without Y1 of layer j
-    i = 2 * j + 2;
-    Af[i] = P3 * P2 - P1 * P4;
-    Bf[i] = P1 * Q3 - P3 * Q1;
-    Cf[i] = P1 * Q4 - P3 * Q2;
-    Df[i] = P3 * r1 - P1 * r2;
+      // ... and without Y1 of layer j
+      i = 2 * j + 2;
+      Af[i] = P3 * P2 - P1 * P4;
+      Bf[i] = P1 * Q3 - P3 * Q1;
+      Cf[i] = P1 * Q4 - P3 * Q2;
+      Df[i] = P3 * r1 - P1 * r2;
+    }
+
+    // The bottom boundary reflects only off a hard surface. Below a gas giant's
+    // column (hard_surface = false) the boundary is the Planck + gradient
+    // source above and the angular sweep below, neither of which reflects, so
+    // the surface albedo must not enter this row either.
+    T const a_row = hard_surface ? a_surf_in : static_cast<T>(0);
+    {
+      int const j = nlay - 1;
+      T const P1 = 1.0 + gam[j] * Em[j], P2 = 1.0 - gam[j] * Em[j];
+      T const P3 = gam[j] + Em[j], P4 = gam[j] - Em[j];
+      Af[l - 1] = P1 - a_row * P3;
+      Bf[l - 1] = P2 - a_row * P4;
+      Cf[l - 1] = 0.0;
+      Df[l - 1] = bsurf_flux - Cp[j] + a_row * Cm[j];
+    }
+
+    dtridgl(l, Af, Bf, Cf, Df, xkk);
   }
-
-  // The bottom boundary reflects only off a hard surface. Below a gas giant's
-  // column (hard_surface = false) the boundary is the Planck + gradient source
-  // above and the angular sweep below, neither of which reflects, so the
-  // surface albedo must not enter this row either.
-  T const a_row = hard_surface ? a_surf_in : static_cast<T>(0);
-  {
-    int const j = nlay - 1;
-    T const P1 = 1.0 + gam[j] * Em[j], P2 = 1.0 - gam[j] * Em[j];
-    T const P3 = gam[j] + Em[j], P4 = gam[j] - Em[j];
-    Af[l - 1] = P1 - a_row * P3;
-    Bf[l - 1] = P2 - a_row * P4;
-    Cf[l - 1] = 0.0;
-    Df[l - 1] = bsurf_flux - Cp[j] + a_row * Cm[j];
-  }
-
-  dtridgl(l, Af, Bf, Cf, Df, xkk);
 
   for (int n = 0; n < nlay; n++) {
     // xk1: K, the growing mode at the layer bottom; xk2: the decaying mode at
     // the layer top. g and xj below are therefore bottom amplitudes.
-    xk1[n] = xkk[2 * n] + xkk[2 * n + 1];
-    xk2[n] = xkk[2 * n] - xkk[2 * n + 1];
-    if (fabs(xk2[n]) < 1e-30 * fabs(xkk[2 * n + 1])) xk2[n] = 0.0;
+    if (scattering) {
+      xk1[n] = xkk[2 * n] + xkk[2 * n + 1];
+      xk2[n] = xkk[2 * n] - xkk[2 * n + 1];
+      if (fabs(xk2[n]) < 1e-30 * fabs(xkk[2 * n + 1])) xk2[n] = 0.0;
+    }
 
-    if (w0[n] <= 1e-4) {
+    if (longwave_absorbing(w0[n])) {
       g[n] = 0.0;
       h[n] = 0.0;
       xj[n] = 0.0;
@@ -283,7 +311,7 @@ DISPATCH_MACRO void toon_mckay89_longwave(
     }
     // The sweep below uses decaying exponentials only: e^-(lam dtau) (Em) and
     // e^-(lam dtau / 2).
-    em1_mid[n] = exp(-0.5 * lam[n] * dtau[n]);
+    em1_mid[n] = scattering ? exp(-0.5 * lam[n] * dtau[n]) : static_cast<T>(0);
   }
 
   // --- Gaussian Quadrature Mu Loop ---
@@ -319,8 +347,11 @@ DISPATCH_MACRO void toon_mckay89_longwave(
       T em2 = exp(-a);
       T l_u_p1 = lam[k] * u + 1.0;
       T l_u_m1 = lam[k] * u - 1.0;
-      // (e^-a - e^-(lam dtau)) / (lam mu - 1), finite at resonance
-      T down_ratio = longwave_resonant_ratio(l_u_m1, a, em2);
+      // (e^-a - e^-(lam dtau)) / (lam mu - 1), finite at resonance. It only
+      // multiplies xk and g, so an absorbing layer does not need it.
+      bool const absorbing = longwave_absorbing(w0[k]);
+      T down_ratio = absorbing ? static_cast<T>(0)
+                               : longwave_resonant_ratio(l_u_m1, a, em2);
 
       T lw_next = lw_down * em2 + (xj[k] / l_u_p1) * (1.0 - em2 * Em[k]) +
                   xk[k] * down_ratio + sigma1[k] * (1.0 - em2) +
@@ -330,13 +361,20 @@ DISPATCH_MACRO void toon_mckay89_longwave(
       // same source-function form as the level update but to tau_k + dtau/2.
       // (PICASO get_thermal_1d flux_minus_mdpt; vars: xj=J, xk=K.)
       T em2_mid = exp(-0.5 * dtau[k] / u);
-      T down_mid_ratio =
-          longwave_resonant_ratio(l_u_m1, static_cast<T>(0.5) * dtau[k] / u);
+      T down_mid_ratio = absorbing
+                             ? static_cast<T>(0)
+                             : longwave_resonant_ratio(
+                                   l_u_m1, static_cast<T>(0.5) * dtau[k] / u);
       T mid_dn = lw_down * em2_mid +
                  (xj[k] / l_u_p1) * (em1_mid[k] - em2_mid * Em[k]) +
                  xk[k] * down_mid_ratio + sigma1[k] * (1.0 - em2_mid) +
                  sigma2[k] * (u * em2_mid + 0.5 * dtau[k] - u);
       facc_mid[k] += mid_dn * wuarr[m];
+
+      att[m * nlay + k] = em2;
+      ratio[m * nlay + k] = down_ratio;
+      att_mid[m * nlay + k] = em2_mid;
+      ratio_mid[m * nlay + k] = down_mid_ratio;
 
       lw_down = lw_next;
       facc[k + 1] += lw_down * wuarr[m];
@@ -369,14 +407,14 @@ DISPATCH_MACRO void toon_mckay89_longwave(
     }
     facc[nlev - 1] += lw_up * wuarr[m];
     for (int k = nlay - 1; k >= 0; k--) {
-      T em2 = exp(-dtau[k] / u);
+      // e^-(dtau / mu), as the downward sweep evaluated it
+      T em2 = att[m * nlay + k];
       T em3 = Em[k] * em2;
-      T l_u_m1 = lam[k] * u - 1.0;
       T l_u_p1 = lam[k] * u + 1.0;
 
       // the growing mode: g (e^-a - e^-(lam dtau)) / (lam mu - 1), g at the
       // bottom
-      T up_ratio = longwave_resonant_ratio(l_u_m1, dtau[k] / u, em2);
+      T up_ratio = ratio[m * nlay + k];
       T lw_next = lw_up * em2 + g[k] * up_ratio +
                   (h[k] / l_u_p1) * (1.0 - em3) + alpha1[k] * (1.0 - em2) +
                   alpha2[k] * (u - (dtau[k] + u) * em2);
@@ -384,10 +422,9 @@ DISPATCH_MACRO void toon_mckay89_longwave(
       // upward flux at the MIDPOINT of layer k (half-layer optical depth),
       // propagated up from the lower-interface level intensity lw_up.
       // (PICASO get_thermal_1d flux_plus_mdpt; vars: g=G, h=H.)
-      T em2_mid = exp(-0.5 * dtau[k] / u);
+      T em2_mid = att_mid[m * nlay + k];
       // ... and to the midpoint: g (e^-a/2 - e^-(lam dtau / 2)) / (lam mu - 1)
-      T up_mid_ratio =
-          longwave_resonant_ratio(l_u_m1, static_cast<T>(0.5) * dtau[k] / u);
+      T up_mid_ratio = ratio_mid[m * nlay + k];
       T mid_up = lw_up * em2_mid + g[k] * up_mid_ratio +
                  (h[k] / l_u_p1) * (em1_mid[k] - Em[k] * em2_mid) +
                  alpha1[k] * (1.0 - em2_mid) +
