@@ -1,4 +1,5 @@
 // C/C++
+#include <cmath>
 #include <map>
 
 // yaml
@@ -75,10 +76,29 @@ torch::Tensor IntegratorImpl::forward(int s, torch::Tensor u0, torch::Tensor u1,
   }
 
   auto const& w = stages[s];
-  if (!out) return w.wght0() * u0 + w.wght1() * u1 + w.wght2() * u2;
+  // FP32 and w0 + w1 = 1 (every stage of every scheme in the table): the delta
+  // form u0 + (w1 (u1 - u0) + w2 u2). The FP32 weights 1/3 and 2/3 are not
+  // representable: 1/3f + 2/3f = 1 + 3e-8, so the weighted form multiplies a
+  // state at rest by (1 + 3e-8) per rk3 step, one ulp on a third of the cells
+  // (chengcli/pyharp#192). The delta form leaves a state at rest exactly
+  // unchanged, and keeps the same operation order as snapy's fused CUDA stage
+  // kernel (rk_stage.cu), each product and each sum rounded once. FP64 keeps
+  // the weighted form bitwise.
+  bool const delta = u0.scalar_type() == torch::kFloat &&
+                     std::abs(w.wght0() + w.wght1() - 1.) < 1.e-14;
+  if (!out) {
+    if (delta) return u0 + ((u1 - u0) * w.wght1() + u2 * w.wght2());
+    return w.wght0() * u0 + w.wght1() * u1 + w.wght2() * u2;
+  }
   for (auto const& t : {u0, u1, u2})
     TORCH_CHECK(t.dtype() == out->dtype() && t.device() == out->device(),
                 "[Integrator] out, u0, u1 and u2 must share dtype and device");
+  if (delta) {
+    // the same expression as above, so out= is bitwise the allocating form
+    // (the increment is formed before out, which may alias u1, is written)
+    at::add_out(*out, u0, (u1 - u0) * w.wght1() + u2 * w.wght2());
+    return *out;
+  }
   at::add_out(*out, w.wght0() * u0, w.wght1() * u1);
   return out->add_(w.wght2() * u2);
 }

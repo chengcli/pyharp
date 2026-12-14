@@ -24,6 +24,7 @@ setup_test(test_composition)
 setup_test(test_read_stellar_flux)
 setup_test(test_read_yaml)
 setup_test(test_mie_small_particle)
+setup_test(test_integrator_delta)
 
 # fixtures of the C++ tests
 configure_file(rayleigh_test.yaml rayleigh_test.yaml COPYONLY)

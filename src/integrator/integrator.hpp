@@ -82,7 +82,11 @@ class IntegratorImpl : public torch::nn::Cloneable<IntegratorImpl> {
   //! \brief check if the integration should stop
   bool stop(int steps, double current_time);
 
-  //! \brief w0*u0 + w1*u1 + w2*u2, into `out` if given (may alias u1 only)
+  //! \brief w0*u0 + w1*u1 + w2*u2, into `out` if given (may alias u1 only).
+  //! FP32 with w0 + w1 = 1 (every stage here) uses the delta form
+  //! u0 + (w1 (u1 - u0) + w2 u2), which leaves a state at rest exactly
+  //! unchanged (the FP32 weights 1/3 + 2/3 = 1 + 3e-8 would drift it);
+  //! FP64 is the weighted form bitwise (chengcli/pyharp#192)
   torch::Tensor forward(int stage, torch::Tensor u0, torch::Tensor u1,
                         torch::Tensor u2,
                         std::optional<torch::Tensor> out = std::nullopt);
