@@ -1,11 +1,11 @@
 name: Auto Tag on PR Merge
 
 on:
-  # Use pull_request_target so the bump-bot App credentials (secrets/vars) are
-  # available even when the PR comes from a fork. This job only reads PR
-  # metadata and tags the base branch; it never checks out or runs PR code.
-  pull_request_target:
-    types: [closed]
+  # Run on the push that a PR merge makes to main and read the release label
+  # from the merged PR. pull_request_target is restricted on public
+  # repositories by default since Dec 2, 2026. Tag pushes do not match the
+  # branch filter, so the bot's own tag push cannot retrigger this workflow.
+  push:
     branches: [main]
 
 concurrency:
@@ -14,14 +14,29 @@ concurrency:
 
 jobs:
   create-tag:
-    if: ${{ github.event.pull_request.merged == true }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
 
     steps:
+      - name: Find the merged PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          PR=$(gh api "repos/${GH_REPO}/commits/${GITHUB_SHA}/pulls" --jq \
+            "[.[] | select(.merged_at != null and .base.ref == \"main\" and .merge_commit_sha == \"${GITHUB_SHA}\")][0] // empty")
+          if [[ -z "$PR" ]]; then
+            echo "No merged PR has merge commit ${GITHUB_SHA}; skipping."
+            exit 0
+          fi
+          echo "number=$(jq -r .number <<<"$PR")" >> "$GITHUB_OUTPUT"
+          echo "labels=$(jq -c .labels <<<"$PR")" >> "$GITHUB_OUTPUT"
+
       - name: Generate bump-bot token
+        if: ${{ steps.pr.outputs.number != '' }}
         id: app_token
         uses: actions/create-github-app-token@v2
         with:
@@ -29,15 +44,17 @@ jobs:
           private-key: ${{ secrets.BUMP_BOT_PRIVATE_KEY }}
 
       - name: Checkout code
+        if: ${{ steps.pr.outputs.number != '' }}
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
           token: ${{ steps.app_token.outputs.token }}
 
       - name: Determine next version
+        if: ${{ steps.pr.outputs.number != '' }}
         id: next_version
         env:
-          LABELS_JSON: ${{ toJson(github.event.pull_request.labels) }}
+          LABELS_JSON: ${{ steps.pr.outputs.labels }}
         run: |
           EXISTING_TAG=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
           if [[ -n "$EXISTING_TAG" ]]; then
@@ -101,7 +118,7 @@ jobs:
           echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Create and push tag
-        if: ${{ steps.next_version.outputs.skip_bump != 'true' }}
+        if: ${{ steps.pr.outputs.number != '' && steps.next_version.outputs.skip_bump != 'true' }}
         env:
           TAG: ${{ steps.next_version.outputs.tag }}
         run: |
@@ -111,7 +128,7 @@ jobs:
           git push origin "$TAG"
 
       - name: Create GitHub Release
-        if: ${{ steps.next_version.outputs.skip_bump != 'true' }}
+        if: ${{ steps.pr.outputs.number != '' && steps.next_version.outputs.skip_bump != 'true' }}
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
@@ -127,7 +144,7 @@ jobs:
           fi
 
       - name: Read release notes
-        if: ${{ steps.next_version.outputs.skip_bump != 'true' }}
+        if: ${{ steps.pr.outputs.number != '' && steps.next_version.outputs.skip_bump != 'true' }}
         id: release_body
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
