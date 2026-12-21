@@ -154,13 +154,13 @@ active absorber, Pyharp falls back to `air` for that fraction.
 CIA pair workflows now derive the backend directly from `--cia-model`:
 
 - `--cia-model auto` keeps the built-in HITRAN default filename mapping under `hitran/`
-- `--cia-model 2011` resolves `H2-H2_2011.cia` or `H2-He_2011.cia` from HITRAN
-- `--cia-model 2018 --h2-state eq|nm` resolves `H2-H2_eq_2018.cia` or `H2-H2_nm_2018.cia` from HITRAN
+- `--cia-model 2011` resolves `H2-H2_2011.cia` or `H2-He_2011.cia` from HITRAN, and for `H2-CH4` `H2-CH4_eq_2011.cia` or `H2-CH4_norm_2011.cia` by `--h2-state eq|nm`
+- `--cia-model 2018 --h2-state eq|nm` resolves `H2-H2_eq_2018.cia` or `H2-H2_norm_2018.cia` from HITRAN
 - `--cia-model xiz|orton --h2-state eq|nm` selects one of the legacy H2-H2 or H2-He tables under `orton_xiz_cia/`
 
 If a requested HITRAN pair/model/state combination does not have a configured
 file, pyharp raises an error rather than silently falling back to another CIA
-dataset. HITRAN `2011` does not distinguish `eq` vs `nm`, while `xiz` and
+dataset. HITRAN `2011` does not distinguish `eq` vs `nm` for `H2-H2` and `H2-He`, while `xiz` and
 `orton` require an explicit H2 spin-state choice through `--h2-state`.
 
 See the [pyharp-plot CLI documentation](https://pyharp.readthedocs.io/en/latest/plot_cli.html)
@@ -168,8 +168,10 @@ for command-specific options and more examples.
 
 Supported built-in HITRAN line species are `CH4`, `CO2`, `H2`, `H2O`, `H2S`,
 `N2`, and `NH3`. Built-in CIA pair resolution includes the self pairs for these species
-where HITRAN CIA data is configured, plus `CO2-CH4`, `CO2-H2`, `H2-He`, and
-`N2-CH4`.
+where HITRAN CIA data is configured, plus every other pair of the HITRAN CIA
+main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, `CO2-H2O`, `CO2-He`,
+`H2-CH4` (equilibrium H2 by default), `H2-H`, `H2-He`, `He-H`, `N2-Air`,
+`N2-Ar`, `N2-CH4`, `N2-H2`, `N2-H2O`, `N2-He`, `O2-Air`, `O2-CO2` and `O2-N2`.
 
 `pyharp.spectra` does not provide a fixed reference-column radiative-transfer
 experiment. Use the core Pyharp radiative-transfer APIs for column RT

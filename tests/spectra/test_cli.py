@@ -139,7 +139,7 @@ def test_resolve_pair_filename_supports_hitran_2018_h2_h2_states() -> None:
             "nm",
         ]
     )
-    assert _resolve_pair_filename(args) == ("H2-H2", "H2-H2_nm_2018.cia")
+    assert _resolve_pair_filename(args) == ("H2-H2", "H2-H2_norm_2018.cia")
 
 
 def test_resolve_pair_filename_errors_when_hitran_model_has_no_matching_file() -> None:
