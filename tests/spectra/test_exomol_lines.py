@@ -313,7 +313,9 @@ def test_partition_function_that_contradicts_the_states_is_reported(tmp_path, ca
     energy, g = np.array([0.0, np.nan, 500.0]), np.array([1.0, np.nan, 3.0])
     q = 1.0 + 3.0 * np.exp(-1.4388 * 500.0 / 1000.0)
     assert partition_sum_note("X", energy, g, np.array([1000.0]), np.array([q])) is None
-    assert "2.00 at 1000 K" in partition_sum_note("X", energy, g, np.array([1000.0]), np.array([2.0 * q]))
+    assert "is 2 at 1000 K" in partition_sum_note("X", energy, g, np.array([1000.0]), np.array([2.0 * q]))
+    # N2 lists excited electronic states only; at 70 K their sum is zero.
+    assert partition_sum_note("X", energy + 49756.0, g, np.array([70.0, 1000.0]), np.array([q, q])) is None
     db = write_line_list(tmp_path / "db")
     prepared(tmp_path, db)
     assert "check the ExoMol data of 12C-16O" in capsys.readouterr().out

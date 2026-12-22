@@ -254,7 +254,8 @@ single lines; it prints the expected size first.
 
 pyharp warns if the ``.pf`` partition function differs by more than 5% from the
 sum over the ``.states`` file. Line strengths scale with its inverse, so check
-the data on the ExoMol page of the molecule.
+the data on the ExoMol page of the molecule. LiH+ cannot be used yet, because
+ExoMol has no ``.pf`` file for it.
 
 Broadening Behavior
 -------------------

@@ -35,6 +35,8 @@ _TABLE_VERSION = 2
 _GENERIC_BROADENING = {"gamma": 0.07, "n": 0.5}
 
 _PARTITION_TOLERANCE = 0.05
+# Energies count from the ground state, or from slightly below it (64 cm^-1 for H3+).
+_GROUND_STATE_MAX_CM1 = 1000.0
 # A table serves all temperatures, so its partition function is checked at these.
 _CHECK_TEMPERATURES_K = (296.0, 1000.0, 2000.0)
 
@@ -314,13 +316,18 @@ def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], 
 def partition_sum_note(
     isotopologue: str, energy: np.ndarray, degeneracy: np.ndarray, temperatures: np.ndarray, values: np.ndarray
 ) -> str | None:
-    """Return a warning if the ``.pf`` values differ by more than 5% from the sum over the states."""
+    """Return a warning if the ``.pf`` values differ by more than 5% from the sum over the states.
+
+    Files without the lowest states, such as N2 (excited electronic states only), are not checked.
+    """
     known = ~np.isnan(energy)
+    if not known.any() or energy[known].min() > _GROUND_STATE_MAX_CM1:
+        return None
     ratios = [
         value / np.sum(degeneracy[known] * np.exp(-C2_CM_K * energy[known] / temperature))
         for temperature, value in zip(temperatures, values)
     ]
-    off = [f"{r:.2f} at {t:g} K" for t, r in zip(temperatures, ratios) if abs(r - 1.0) > _PARTITION_TOLERANCE]
+    off = [f"{r:.3g} at {t:g} K" for t, r in zip(temperatures, ratios) if abs(r - 1.0) > _PARTITION_TOLERANCE]
     if not off:
         return None
     return (
