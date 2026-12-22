@@ -20,10 +20,12 @@ from pyharp.spectra.exomol_lines import (
     find_exomol_line_lists,
     has_exomol_files,
     load_exomol_table,
+    partition_sum_note,
     read_broadening,
     read_states,
 )
-from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list, stream_exomol_lines
+from pyharp.spectra import plot_cli
+from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list, report_exomol_table_size, stream_exomol_lines
 from pyharp.spectra.molecules import (
     EXOMOL_ISOTOPOLOGUES,
     HITRAN_MOLECULES,
@@ -282,6 +284,74 @@ def test_m_records_follow_the_branch(tmp_path):
     assert read_broadening(path).evaluate(j_lower, j_upper)[0].tolist() == [0.01, 0.04, 0.05, 0.03, 0.01]
     path.write_text("m0 0.03 0.3 1\nm0 0.04 0.4 2\nm0 0.05 0.5 3\n")
     assert read_broadening(path).evaluate(j_lower, j_upper)[0].tolist() == [0.04, 0.04, 0.05, 0.03, 0.05]
+
+
+def test_k_resolved_records_are_averaged_and_m0_extends_them(tmp_path):
+    path = tmp_path / "x.broad"
+    j_lower, j_upper = np.array([1.0, 1.0, 2.0, 30.0, 30.0]), np.array([2.0, 1.0, 1.0, 29.0, 31.0])
+    # J Ka Kc of both states, in either order; the tail is listed for |m| >= 24 only
+    a5 = "a5 0.10 0.7 1 1 1 1 0 1\na5 0.12 0.9 1 0 1 1 1 0\na5 0.08 0.6 2 1 1 1 1 0\na5 0.06 0.6 1 0 1 2 1 2\n"
+    path.write_text(a5 + "m0 0.005 -0.3 -24\nm0 0.030 0.3 24\nm0 0.5 0.5 2\n")
+    widths = read_broadening(path)
+    np.testing.assert_allclose(widths.evaluate(j_lower, j_upper)[0], [0.07, 0.11, 0.07, 0.005, 0.030])
+    np.testing.assert_allclose(widths.evaluate(j_lower, j_upper)[1], [0.6, 0.8, 0.6, -0.3, 0.3])
+    path.write_text("m1 0.10 0.7 -2 0\nm1 0.08 0.5 -2 1\nm1 0.05 0.5 2 0\nm1 0.07 0.5 1 0\n")
+    np.testing.assert_allclose(read_broadening(path).evaluate(j_lower, j_upper)[0], [0.05, 0.07, 0.09, 0.09, 0.05])
+
+
+def test_broadening_notes_name_averaged_and_unusable_files(tmp_path):
+    db = write_line_list(tmp_path / "db")
+    (db / "12C-16O__air.broad").write_text("m1 0.10 0.7 1 0\nm1 0.08 0.5 1 1\n")
+    (db / "12C-16O__N2.broad").write_text("c1 0.10 0.7 1 0\n")
+    widths, notes = _line_list_broadening(find_exomol_line_lists(db, "CO")[0])
+    assert set(widths) == {"air", "h2", "self"}
+    assert "air: mean over K of the widths in 12C-16O__air.broad" in notes
+    assert any(note.startswith("n2: 12C-16O__N2.broad was not usable") for note in notes)
+
+
+def test_partition_function_that_contradicts_the_states_is_reported(tmp_path, capsys):
+    energy, g = np.array([0.0, np.nan, 500.0]), np.array([1.0, np.nan, 3.0])
+    q = 1.0 + 3.0 * np.exp(-1.4388 * 500.0 / 1000.0)
+    assert partition_sum_note("X", energy, g, np.array([1000.0]), np.array([q])) is None
+    assert "2.00 at 1000 K" in partition_sum_note("X", energy, g, np.array([1000.0]), np.array([2.0 * q]))
+    db = write_line_list(tmp_path / "db")
+    prepared(tmp_path, db)
+    assert "check the ExoMol data of 12C-16O" in capsys.readouterr().out
+    stream_exomol_lines(config_for(tmp_path, db), [BAND], [(1000.0, 1.0e5)])
+    assert "check the ExoMol data of 12C-16O" in capsys.readouterr().out
+
+
+def test_a_table_larger_than_the_disk_is_refused(tmp_path, monkeypatch, capsys):
+    config = config_for(tmp_path, write_line_list(tmp_path / "db"))
+    report_exomol_table_size(config, BAND)
+    assert "line table takes up to about" in capsys.readouterr().out
+    monkeypatch.setattr("shutil.disk_usage", lambda path: argparse.Namespace(free=1.0))
+    with pytest.raises(RuntimeError, match="pyharp-dump needs no table"):
+        report_exomol_table_size(config, BAND)
+
+
+@pytest.mark.parametrize("command", ["overview", "attenuation", "transmission"])
+def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command):
+    write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    monkeypatch.setattr("pyharp.spectra.exomol_download.urlopen", lambda *args, **kwargs: pytest.fail("no download is needed"))
+    figure = tmp_path / f"figure.{'pdf' if command == 'overview' else 'png'}"
+    extra = ["--manifest", str(tmp_path / "sources.json")] if command == "overview" else []
+    plot_cli.main([
+        command, "--composition", "TiO:0.1,He:0.9", "--exomol-dir", str(tmp_path / "db"), "--hitran-dir", str(tmp_path / "h"),
+        "--temperature-k", "1000", "--pressure-bar", "1", "--wn-range=2100,2200", "--output", str(figure), *extra,
+    ])
+    assert figure.stat().st_size > 0
+    assert "TiO lines: EXOMOL table" in capsys.readouterr().out
+
+
+def test_plot_species_without_hitran_lines_is_a_clear_error(capsys):
+    for options, message in (
+        (["--species", "TiO"], "HITRAN has no TiO lines"),
+        (["--species", "CO", "--exomol-dir", "db"], "need --composition"),
+    ):
+        with pytest.raises(SystemExit):
+            plot_cli.main(["overview", *options, "--wn-range=2100,2200"])
+        assert message in capsys.readouterr().err
 
 
 def test_config_needs_the_fast_engine_and_a_directory(tmp_path):

@@ -24,9 +24,7 @@ from .atm_overview import (
     prepare_mixture_local_tables,
     stream_exomol_species,
     uses_local_line_files,
-    validate_hitemp_files,
-    validate_line_sources,
-    download_exomol_species,
+    prepare_line_sources,
 )
 from .config import LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
 from .dataset_io import (
@@ -1108,9 +1106,7 @@ def main() -> None:
     args = parser.parse_args()
     _validate_single_selector(args, parser)
     _validate_state_grid(args, parser)
-    validate_line_sources(args, parser, _line_species_names(args))
-    validate_hitemp_files(args, parser, _selected_wn_ranges(args))
-    download_exomol_species(args, parser, _selected_wn_ranges(args))
+    prepare_line_sources(args, parser, _line_species_names(args), _selected_wn_ranges(args))
     if args.command == "xsection":
         wn_ranges = _selected_wn_ranges(args)
         target_kind, _ = _selected_target(args)

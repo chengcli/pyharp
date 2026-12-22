@@ -8,6 +8,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+import shutil
 import socket
 import tempfile
 
@@ -17,6 +18,7 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "spectra
 
 from .config import SpectralBandConfig, SpectroscopyConfig, parse_broadening_composition, resolve_hitran_cia_pair
 from .exomol_lines import (
+    _select_transitions,
     ExomolLineList,
     _line_list_broadening,
     find_exomol_line_lists,
@@ -27,7 +29,7 @@ from .exomol_lines import (
 from .exomol_stream import stream_cross_sections
 from .hitemp_lines import derive_hitemp_table, prepare_hitemp_table
 from .hitran_cia_utils import load_cia_dataset
-from .line_kernel import load_line_table, volume_concentration_cm3, voigt_cross_section, voigt_cross_section_cpp
+from .line_kernel import LINE_DTYPE, load_line_table, volume_concentration_cm3, voigt_cross_section, voigt_cross_section_cpp
 from .molecules import abundance, molecular_mass
 from .utils import build_band_from_range
 
@@ -321,7 +323,7 @@ class ExomolLineProvider(FastLineProvider):
         self.min_line_strength = float(min_line_strength)
         self._screening_temperatures_k = None
         self._partition_sum = load_exomol_partition_sum(self.cache_dir, table_name)
-        self._notes = [note for note in metadata["notes"] if note.partition(":")[0] in self.diluent]
+        self._notes = [note for note in metadata["notes"] if note.partition(":")[0] in {*self.requested_diluent, *self.diluent}]
 
     def broadening_summary(self) -> str:
         """Return the effective broadening, naming any ``.def`` default widths in use."""
@@ -684,7 +686,7 @@ def stream_exomol_lines(
         hapi, table_name=name, cache_dir=None, requested_diluent=requested,
         available=tuple(set.intersection(*(set(table) for table, _ in widths))),
     )
-    notes = dict.fromkeys(note for _, items in widths for note in items if note.partition(":")[0] in diluent)
+    notes = dict.fromkeys(note for _, items in widths for note in items if note.partition(":")[0] in {*requested, *diluent})
     summary = "; ".join([_broadening_text(requested, diluent, fallbacks), *notes])
 
     grids = [band.grid() for band in bands]
@@ -713,6 +715,8 @@ def stream_exomol_lines(
         workers=workers,
         progress=progress,
     )
+    for warning in result.warnings:
+        print(f"{name} lines: {warning}")
     if result.transitions_used == 0:
         raise RuntimeError(f"No ExoMol lines for {name} near the requested wavenumbers in {config.exomol_dir}.")
     return [
@@ -729,6 +733,26 @@ def stream_exomol_lines(
         ]
         for band, band_grid in zip(bands, grids)
     ]
+
+
+def report_exomol_table_size(config: SpectroscopyConfig, band: SpectralBandConfig) -> None:
+    """Print the expected size of a line table that does not exist yet, and stop if the disk is too small."""
+    line_band = _line_source_band(band)
+    table_name = config.resolved_line_table_name(line_band)
+    if (config.hitran_cache_dir / "exomol" / table_name / f"{table_name}.lines.bin").exists():
+        return
+    size = 0.0
+    for item in _wanted_exomol_line_lists(config):
+        for path in _select_transitions(item, line_band.wavenumber_min_cm1, line_band.wavenumber_max_cm1):
+            # About 10 bytes per compressed and 34 per plain record; every broadener adds two columns.
+            lines = path.stat().st_size / (10.0 if path.name.endswith(".bz2") else 34.0)
+            size += lines * (LINE_DTYPE.itemsize + 16 * len(set(item.broadening) - {"air", "self"}))
+    config.ensure_directories()
+    free = shutil.disk_usage(config.hitran_cache_dir).free
+    text = f"{config.hitran_species.name} lines: the ExoMol line table takes up to about {size / 1e9:.1f} GB in {config.hitran_cache_dir}"
+    if size > free:
+        raise RuntimeError(f"{text}, which has {free / 1e9:.1f} GB free. pyharp-dump needs no table.")
+    print(text, flush=True)
 
 
 def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> LineDatabase:
@@ -749,6 +773,8 @@ def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
         abundance=abundance,
         refresh=config.refresh_hitran,
     )
+    for warning in metadata["warnings"]:
+        print(f"{config.hitran_species.name} lines: {warning}")
     if metadata["number_of_rows"] == 0:
         raise RuntimeError(
             f"No ExoMol lines for {config.hitran_species.name} over "

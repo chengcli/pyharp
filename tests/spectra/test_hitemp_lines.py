@@ -1,6 +1,7 @@
 import argparse
 import bz2
 import json
+import os
 import zipfile
 
 import numpy as np
@@ -192,6 +193,7 @@ def test_prepare_reuses_a_parent_whose_range_covers_the_request(tmp_path):
     write_par(hitemp_dir / "01_HITEMP2010.par", [par_line(1, "1", 150.0, 1e-20, 0.0)])
     prepare(tmp_path, hitemp_dir, temperature_range_k=(10.0, 2500.0))
     data_path = tmp_path / "cache" / "tab.data"
+    os.utime(data_path, ns=(10**18, 10**18))  # a rebuild within the clock step would keep the time
     mtime = data_path.stat().st_mtime_ns
     assert prepare(tmp_path, hitemp_dir, temperature_range_k=(10.0, 2000.0)) == 1
     assert data_path.stat().st_mtime_ns == mtime
@@ -240,6 +242,7 @@ def test_prepare_reads_zip_and_bz2_and_reuses_cache(tmp_path):
     (bz2_dir / "01_HITEMP2024.par.bz2").write_bytes(bz2.compress("".join(l + "\n" for l in lines).encode()))
     assert prepare(tmp_path, bz2_dir) == 2
     data_path = tmp_path / "cache" / "tab.data"
+    os.utime(data_path, ns=(10**18, 10**18))
     mtime = data_path.stat().st_mtime_ns
     assert prepare(tmp_path, bz2_dir) == 2
     assert data_path.stat().st_mtime_ns == mtime

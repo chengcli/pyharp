@@ -30,9 +30,13 @@ from .molecules import EXOMOL_ISOTOPOLOGUES
 SPEED_OF_LIGHT_CM_S = 2.99792458e10
 BAR_PER_ATM = 1.01325
 _TRANS_CHUNK_ROWS = 2_000_000
-_TABLE_VERSION = 1
+_TABLE_VERSION = 2
 # The value ExoMol gives most molecules without measured widths, for .def files that say None.
 _GENERIC_BROADENING = {"gamma": 0.07, "n": 0.5}
+
+_PARTITION_TOLERANCE = 0.05
+# A table serves all temperatures, so its partition function is checked at these.
+_CHECK_TEMPERATURES_K = (296.0, 1000.0, 2000.0)
 
 _STATES_PATTERN = re.compile(r"^(?P<iso>.+?)__(?P<dataset>.+)\.states(?:\.bz2)?$")
 _TRANS_RANGE_PATTERN = re.compile(r"__(?P<lo>\d+)-(?P<hi>\d+)$")
@@ -190,6 +194,7 @@ class Broadening:
     n: np.ndarray
     pairs: np.ndarray  # rows of (2 J_lower, 2 J_upper, gamma, n), sorted by _pair_key
     by_m: bool = False
+    averaged: bool = False  # over K
 
     def evaluate(self, j_lower: np.ndarray, j_upper: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         position = j_lower
@@ -214,30 +219,42 @@ def _pair_key(two_j_lower: np.ndarray, two_j_upper: np.ndarray) -> np.ndarray:
 
 
 def read_broadening(path: Path) -> Broadening:
-    """Read the J (``a0``), J-pair (``a1``) or, without those, m (``m0``) records of a ``.broad`` file.
+    """Read the widths of a ``.broad`` file as a function of J or m.
 
-    Records resolved in further quantum numbers are ignored. So are the ``a1`` records of a
-    file that repeats a J pair with different values, provided it also has ``a0`` records.
+    Used are the J (``a0``) and J-pair (``a1``) records. Files without them give widths by m:
+    the mean over K, or over Ka and Kc, of the ``m1`` and ``a5`` records, and the ``m0``
+    records for the m that those do not cover. Other records are ignored, and so are the
+    ``a1`` records of a file with ``a0`` records that repeats a J pair with different values.
     """
     by_j: dict[float, tuple[float, float]] = {}
-    by_m: dict[float, tuple[float, float]] = {}
     by_pair: dict[tuple[float, float], list[tuple[float, float]]] = {}
+    by_m: dict[float, list[tuple[float, float]]] = {}
+    resolved: dict[float, list[tuple[float, float]]] = {}
     for line in Path(path).read_text().splitlines():
         fields = line.split()
-        if not fields:
+        if not fields or fields[0] not in ("a0", "a1", "a5", "m0", "m1"):
             continue
+        value = (float(fields[1]), float(fields[2]))
+        numbers = [float(field) for field in fields[3:]]
         if fields[0] == "a0":
-            by_j[float(fields[3])] = (float(fields[1]), float(fields[2]))
-        elif fields[0] == "m0":
-            by_m[float(fields[3])] = (float(fields[1]), float(fields[2]))
+            by_j[numbers[0]] = value
         elif fields[0] == "a1":
-            by_pair.setdefault((float(fields[3]), float(fields[4])), []).append((float(fields[1]), float(fields[2])))
+            by_pair.setdefault((numbers[0], numbers[1]), []).append(value)
+        elif fields[0] == "a5":
+            # J Ka Kc of both states. Files differ in which comes first, but |m| is the larger J.
+            m = max(numbers[0], numbers[3])
+            for key in {m, -m}:
+                resolved.setdefault(key, []).append(value)
+        else:
+            (by_m if fields[0] == "m0" else resolved).setdefault(numbers[0], []).append(value)
     if not by_j and not by_pair:
-        if not by_m:
-            raise ValueError(f"{path} has no a0, a1 or m0 broadening records.")
-        index = np.asarray(sorted(by_m))
-        values = np.asarray([by_m[m] for m in index])
-        return Broadening(index, values[:, 0], values[:, 1], np.empty((0, 4)), by_m=True)
+        if not by_m and not resolved:
+            raise ValueError(f"{path} has no a0, a1, a5, m0 or m1 broadening records.")
+        by_m, resolved = _both_signs(by_m, bool(resolved)), _both_signs(resolved, True)
+        table = {key: np.mean(values, axis=0) for key, values in {**by_m, **resolved}.items()}
+        index = np.asarray(sorted(table))
+        values = np.asarray([table[m] for m in index])
+        return Broadening(index, values[:, 0], values[:, 1], np.empty((0, 4)), by_m=True, averaged=bool(resolved))
     ambiguous = any(len(set(values)) > 1 for values in by_pair.values())
     if not by_j:
         if ambiguous:
@@ -251,17 +268,34 @@ def read_broadening(path: Path) -> Broadening:
     return Broadening(index, values[:, 0], values[:, 1], pairs)
 
 
+def _both_signs(records: dict[float, list[tuple[float, float]]], wanted: bool) -> dict[float, list[tuple[float, float]]]:
+    """Return records listed by |m| for both signs of m, so that they combine with signed ones."""
+    if not wanted or any(m < 0.0 for m in records):
+        return records
+    return {**records, **{-m: values for m, values in records.items()}}
+
+
 def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], list[str]]:
-    """Return widths for every broadener, with ``air`` and ``self`` always present, and notes on defaults."""
-    result = {key: read_broadening(path) for key, path in item.broadening.items()}
+    """Return widths for every broadener, with ``air`` and ``self`` always present, and notes on them."""
+    result = {}
     notes = []
+    for key, path in item.broadening.items():
+        try:
+            result[key] = read_broadening(path)
+        except (ValueError, IndexError) as exc:
+            # The run may not need this broadener.
+            notes.append(f"{key}: {path.name} was not usable ({exc})")
+            continue
+        if result[key].averaged:
+            notes.append(f"{key}: mean over K of the widths in {path.name}")
+    listed = set(result)
     for key, other in (("air", "self"), ("self", "air")):
-        if key in result:
+        if key in listed:
             continue
         defaults = {} if item.definition is None else read_definition(item.definition)
         source = ".def default"
         if item.definition is not None and not {"gamma", "n"} <= set(defaults):
-            if other in item.broadening:
+            if other in listed:
                 result[key] = result[other]
                 notes.append(f"{key}: {other} widths, as ExoMol gives no {key} or default ones")
                 continue
@@ -275,6 +309,24 @@ def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], 
         )
         notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/bar, n={defaults['n']:g}")
     return result, notes
+
+
+def partition_sum_note(
+    isotopologue: str, energy: np.ndarray, degeneracy: np.ndarray, temperatures: np.ndarray, values: np.ndarray
+) -> str | None:
+    """Return a warning if the ``.pf`` values differ by more than 5% from the sum over the states."""
+    known = ~np.isnan(energy)
+    ratios = [
+        value / np.sum(degeneracy[known] * np.exp(-C2_CM_K * energy[known] / temperature))
+        for temperature, value in zip(temperatures, values)
+    ]
+    off = [f"{r:.2f} at {t:g} K" for t, r in zip(temperatures, ratios) if abs(r - 1.0) > _PARTITION_TOLERANCE]
+    if not off:
+        return None
+    return (
+        f"Warning: check the ExoMol data of {isotopologue}. Its .pf partition function divided by the sum over "
+        f"its .states file is {', '.join(off)}; line strengths scale with 1/.pf."
+    )
 
 
 def _select_transitions(item: ExomolLineList, lower: float, upper: float) -> list[Path]:
@@ -353,6 +405,7 @@ def prepare_exomol_table(
     Path(table_dir).mkdir(parents=True, exist_ok=True)
     tmp_data, tmp_pf, tmp_meta = (path.with_name(f".{os.getpid()}.tmp.{path.name}") for path in (data_path, pf_path, meta_path))
     partition = {}
+    warnings = []
     n_lines = 0
     try:
         with tmp_data.open("wb") as out:
@@ -362,6 +415,11 @@ def prepare_exomol_table(
                 partition[f"T_{item.local_iso_id}"], partition[f"Q_{item.local_iso_id}"] = temperatures, values
                 q_ref = _interpolate_partition_sum(temperatures, values, T_REF_K, item.isotopologue)
                 states = read_states(item.states)
+                known = [t for t in _CHECK_TEMPERATURES_K if temperatures[0] <= t <= temperatures[-1]]
+                warning = partition_sum_note(
+                    item.isotopologue, states[0], states[1], np.array(known), np.interp(known, temperatures, values)
+                )
+                warnings += [] if warning is None else [warning]
                 widths = broadening[item.local_iso_id][0]
                 fraction = float(abundance(int(molecule_id), item.local_iso_id))
                 for path in paths:
@@ -383,6 +441,7 @@ def prepare_exomol_table(
             "broadeners": broadeners,
             "line_lists": [f"{item.isotopologue}__{item.dataset}" for item in line_lists],
             "notes": list(dict.fromkeys(note for _, notes in broadening.values() for note in notes)),
+            "warnings": warnings,
         }
         with tmp_pf.open("wb") as handle:
             np.savez(handle, **partition)

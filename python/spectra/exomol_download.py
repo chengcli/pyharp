@@ -7,6 +7,8 @@ checked on the server, which also gives the size of the download before it start
 
 from __future__ import annotations
 
+import glob
+import hashlib
 import json
 import re
 import shutil
@@ -33,6 +35,9 @@ _BROADENERS = ("H2", "He", "air", "self", "N2", "O2", "CO2", "H2O", "CO", "CH4",
 _WORKERS = 4
 _ATTEMPTS = 5
 _RETRY_SECONDS = 3.0
+# Marks a folder whose first download has not finished (empty file), or that lacks isotopologues
+# whose line lists end below the ranges requested so far (the highest of those ends, in cm^-1).
+_INCOMPLETE = "download_incomplete"
 _NAME = re.compile(r"[\w.+-]+")
 _CHUNK = re.compile(r"__(\d+)-(\d+)\.trans$")
 
@@ -42,10 +47,20 @@ class RemoteFile:
     url: str
     path: Path
     size: int
+    etag: str = ""
+
+    @property
+    def part(self) -> Path:
+        """The partial file, named by the version on the server so that versions never mix."""
+        version = hashlib.sha1(self.etag.encode()).hexdigest()[:8]
+        return self.path.with_name(f"{self.path.name}.{version}.part")
 
 
-def _open(url: str, *, method: str = "GET", start: int = 0):
-    headers = {"User-Agent": "pyharp", **({"Range": f"bytes={start}-"} if start else {})}
+def _open(url: str, *, method: str = "GET", start: int = 0, etag: str = ""):
+    headers = {"User-Agent": "pyharp"}
+    if start:
+        # With If-Range, the server sends the whole file if it has changed.
+        headers |= {"Range": f"bytes={start}-", **({"If-Range": etag} if etag else {})}
     for attempt in range(_ATTEMPTS):
         try:
             return urlopen(Request(url, headers=headers, method=method), timeout=60)
@@ -68,11 +83,11 @@ def _json(url: str) -> dict | None:
         raise RuntimeError(f"ExoMol refused {url}: {exc}") from exc
 
 
-def _size(url: str) -> int | None:
-    """Return the size of a file, or None if ExoMol does not have it."""
+def _size(url: str) -> tuple[int, str] | None:
+    """Return the size and version tag of a file, or None if ExoMol does not have it."""
     try:
         with _open(url, method="HEAD") as response:
-            return int(response.headers["Content-Length"])
+            return int(response.headers["Content-Length"]), response.headers.get("ETag") or ""
     except HTTPError as exc:
         if exc.code == 404:
             return None
@@ -135,7 +150,7 @@ def _sized(url: str, folder: Path, names: Iterable[str], *, required: bool) -> l
     missing = [name for name, size in zip(names, sizes) if size is None]
     if required and missing:
         raise RuntimeError(f"ExoMol does not have {', '.join(missing[:5])} in {url}.")
-    return [RemoteFile(f"{url}/{quote(name)}", folder / name, size) for name, size in zip(names, sizes) if size is not None]
+    return [RemoteFile(f"{url}/{quote(name)}", folder / name, *size) for name, size in zip(names, sizes) if size is not None]
 
 
 def _choose_dataset(species_name: str, iso: str, datasets: dict[str, tuple[bool, list[str]]]) -> tuple[str, dict] | None:
@@ -147,12 +162,25 @@ def _choose_dataset(species_name: str, iso: str, datasets: dict[str, tuple[bool,
     return None
 
 
-def _plan_new_species(species_name: str, folder: Path, ranges: list[tuple[float, float]]) -> list[RemoteFile]:
+def _is_incomplete(folder: Path, ranges: list[tuple[float, float]]) -> bool:
+    """Return whether the folder may lack an isotopologue with lines in the ranges."""
+    marker = folder / _INCOMPLETE
+    if not marker.exists():
+        return False
+    end = marker.read_text().strip()
+    return not end or min(lower for lower, _ in ranges) < float(end)
+
+
+def _plan_new_species(
+    species_name: str, folder: Path, ranges: list[tuple[float, float]]
+) -> tuple[list[RemoteFile], float]:
+    """Return the files to fetch, and the highest end of the line lists that end below the ranges."""
     listed = _listed_datasets(species_name)
     ids = EXOMOL_ISOTOPOLOGUES[species_name]
     share = {iso: abundance(MOLECULE_IDS[species_name], ids[iso]) for iso in ids}
     files: list[RemoteFile] = []
     covered = 0.0
+    ends = {}
     for iso in sorted((iso for iso in ids if share[iso] >= MIN_ABUNDANCE), key=lambda iso: -share[iso]):
         chosen = _choose_dataset(species_name, iso, listed.get(iso, {}))
         if chosen is None:
@@ -161,16 +189,24 @@ def _plan_new_species(species_name: str, folder: Path, ranges: list[tuple[float,
         dataset, definition = chosen
         stem = f"{iso}__{dataset}"
         url = _directory_url(species_name, iso, dataset)
-        names = [f"{stem}.def", f"{stem}.pf", *_transition_names(stem, listed[iso][dataset][1], definition, ranges)]
+        transitions = _transition_names(stem, listed[iso][dataset][1], definition, ranges)
+        if not transitions:
+            ends[stem] = float(definition["dataset"]["transitions"]["max_wavenumber"])
+            continue
+        names = [f"{stem}.def", f"{stem}.pf", *transitions]
         # The states file marks a line list as present, so it comes last.
         files += _sized(_directory_url(species_name, iso), folder, [f"{iso}__{key}.broad" for key in _BROADENERS], required=False)
         files += _sized(url, folder, [*names, f"{stem}.states.bz2"], required=True)
         covered += share[iso]
         print(f"{species_name} {iso}: ExoMol line list {dataset}, abundance {share[iso]:.3g}")
+    left_out = ", ".join(f"{stem} ends at {end:g} cm^-1" for stem, end in ends.items())
     if not files:
-        raise RuntimeError(f"ExoMol lists no line list for {species_name}.")
+        reason = f"has no {species_name} lines in this range: {left_out}" if ends else f"lists no line list for {species_name}"
+        raise RuntimeError(f"ExoMol {reason}.")
+    if ends:
+        print(f"{species_name}: left out in this range: {left_out}")
     print(f"{species_name}: these isotopologues are {100.0 * covered:.1f}% of the natural mixture")
-    return files
+    return files, max(ends.values(), default=0.0)
 
 
 def _plan_missing_chunks(
@@ -193,8 +229,7 @@ def _plan_missing_chunks(
 
 
 def _partial_size(file: RemoteFile) -> int:
-    part = file.path.with_name(file.path.name + ".part")
-    return min(part.stat().st_size, file.size) if part.exists() else 0
+    return min(file.part.stat().st_size, file.size) if file.part.exists() else 0
 
 
 class _Progress:
@@ -210,9 +245,12 @@ class _Progress:
                 print(f"ExoMol: downloaded {self.done / 1e6:.1f} of {self.total / 1e6:.1f} MB", flush=True)
 
 
-def _fetch(file: RemoteFile, progress: _Progress) -> None:
+def _fetch(file: RemoteFile, progress: _Progress, stop: threading.Event) -> None:
     """Download one file, resuming a partial one, and give it its name only when complete."""
-    part = file.path.with_name(file.path.name + ".part")
+    part = file.part
+    for old in file.path.parent.glob(f"{glob.escape(file.path.name)}.*.part"):
+        if old != part:  # of a version that ExoMol has replaced
+            old.unlink()
     for attempt in range(_ATTEMPTS):
         start = part.stat().st_size if part.exists() else 0
         if start > file.size:
@@ -220,9 +258,11 @@ def _fetch(file: RemoteFile, progress: _Progress) -> None:
             start = 0
         if start < file.size:
             try:
-                with _open(file.url, start=start) as response:
+                with _open(file.url, start=start, etag=file.etag) as response:
                     with part.open("ab" if response.status == 206 else "wb") as output:
-                        while block := response.read(1 << 20):
+                        while block := response.read1(1 << 20):  # returns what has arrived
+                            if stop.is_set():
+                                raise RuntimeError("The ExoMol download was stopped.")
                             output.write(block)
                             progress.add(len(block))
             except HTTPError as exc:
@@ -233,7 +273,8 @@ def _fetch(file: RemoteFile, progress: _Progress) -> None:
         if part.exists() and part.stat().st_size == file.size:
             part.replace(file.path)
             return
-        time.sleep(_RETRY_SECONDS * (attempt + 1))
+        if stop.wait(_RETRY_SECONDS * (attempt + 1)):
+            raise RuntimeError("The ExoMol download was stopped.")
     raise RuntimeError(f"Download of {file.url} is incomplete. Run the command again to resume it.")
 
 
@@ -259,29 +300,63 @@ def download_missing_exomol_files(
     exomol_dir = Path(exomol_dir)
     ranges = [(max(0.0, lower - LINE_WING_CM1), upper + LINE_WING_CM1) for lower, upper in wn_ranges]
     files: list[RemoteFile] = []
+    new_folders: dict[Path, float] = {}
     for name in species_names:
+        folder = exomol_dir / name.replace("+", "_p")
         try:
-            items = find_exomol_line_lists(exomol_dir, name)
+            items = () if _is_incomplete(folder, ranges) else find_exomol_line_lists(exomol_dir, name)
         except FileNotFoundError:
-            files += _plan_new_species(name, exomol_dir / name.replace("+", "_p"), ranges)
+            items = ()
+        if not items:
+            planned, end = _plan_new_species(name, folder, ranges)
+            files += planned
+            new_folders[folder] = end
             continue
+        _report_absent_isotopologues(name, items, exomol_dir)
         for item in items:
             if abundance(MOLECULE_IDS[name], item.local_iso_id) > 0.0:
                 files += _plan_missing_chunks(name, item, ranges)
     files = [file for file in files if not (file.path.exists() and file.path.stat().st_size == file.size)]
-    if not files:
-        return
-    total = sum(file.size for file in files)
-    print(f"ExoMol: {len(files)} files, {total / 1e6:.1f} MB, to {exomol_dir}", flush=True)
+    if files:
+        _download(files, exomol_dir, new_folders)
+    for folder, end in new_folders.items():
+        if end:  # a lower range needs the isotopologues left out
+            (folder / _INCOMPLETE).write_text(f"{end}\n")
+        else:
+            (folder / _INCOMPLETE).unlink(missing_ok=True)
+
+
+def _report_absent_isotopologues(species_name: str, items: Sequence[ExomolLineList], exomol_dir: Path) -> None:
+    present = {item.isotopologue for item in items}
+    ids = EXOMOL_ISOTOPOLOGUES[species_name]
+    share = {iso: abundance(MOLECULE_IDS[species_name], ids[iso]) for iso in ids if iso not in present}
+    absent = [f"{iso} ({100.0 * share[iso]:.1f}%)" for iso in share if share[iso] >= MIN_ABUNDANCE]
+    if absent:
+        print(f"{species_name}: no line list in {exomol_dir} for {', '.join(absent)}; the lines of this isotopologue are left out")
+
+
+def _download(files: list[RemoteFile], exomol_dir: Path, new_folders: Iterable[Path]) -> None:
+    remaining = sum(file.size - _partial_size(file) for file in files)
+    print(f"ExoMol: {len(files)} files, {remaining / 1e6:.1f} MB to download to {exomol_dir}", flush=True)
+    existing = next(path for path in (exomol_dir, *exomol_dir.resolve().parents) if path.exists())
+    free = shutil.disk_usage(existing).free
+    if remaining > free:
+        raise RuntimeError(f"{exomol_dir} has {free / 1e9:.1f} GB free; the ExoMol files need {remaining / 1e9:.1f} GB.")
+    if remaining > CONFIRM_BYTES:
+        _confirm(remaining, exomol_dir)
     for folder in {file.path.parent for file in files}:
         folder.mkdir(parents=True, exist_ok=True)
-    free = shutil.disk_usage(exomol_dir).free
-    if total > free:
-        raise RuntimeError(f"{exomol_dir} has {free / 1e9:.1f} GB free; the ExoMol files need {total / 1e9:.1f} GB.")
-    if total > CONFIRM_BYTES:
-        _confirm(total, exomol_dir)
+    for folder in new_folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / _INCOMPLETE).write_text("")
     last = [file for file in files if _strip_bz2(file.path.name).endswith(".states")]
-    progress = _Progress(sum(file.size - _partial_size(file) for file in files) or 1)
+    progress = _Progress(remaining or 1)
+    stop = threading.Event()
     for group in ([file for file in files if file not in last], last):
         with ThreadPoolExecutor(_WORKERS) as executor:
-            list(executor.map(lambda file: _fetch(file, progress), group))
+            try:
+                list(executor.map(lambda file: _fetch(file, progress, stop), group))
+            except BaseException:  # Ctrl-C too: do not wait for the files in flight
+                stop.set()
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise

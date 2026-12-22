@@ -56,6 +56,7 @@ from .hitran_molecule_utils import (
     build_line_provider,
     download_hitran_lines,
     load_hitran_line_list,
+    report_exomol_table_size,
     stream_exomol_lines,
 )
 from .hitran_molecule_utils import selected_pressure_bars as _selected_pressure_bars
@@ -189,6 +190,7 @@ def parse_line_sources(value: str) -> dict[str, str]:
 
 
 def add_exomol_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the options for ExoMol files and for the line source of each species."""
     parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of ExoMol files with their original names. Species with a line list here use ExoMol lines, for the isotopologues present only. Files needed and missing are downloaded here, after confirmation above 1 GB. Default for downloads: --hitran-dir/exomol_lists.")
     parser.add_argument("--line-source", dest="line_sources", type=parse_line_sources, default=None, metavar="SPECIES:SOURCE,...", help="Line source per species (hitran, hitemp or exomol), for example H2O:exomol,CH4:hitemp. Needed for species with both HITEMP and ExoMol files; the rest are chosen from the files present.")
 
@@ -345,8 +347,37 @@ def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple
             if "line_source" not in options or species_name in getattr(args, "line_providers", {}):
                 continue
             config = _build_species_config(species_name=species_name, band=band, hitran_dir=args.hitran_dir, **options)
+            if config.line_source == "exomol":
+                report_exomol_table_size(config, band)
             line_db = download_hitran_lines(config, band)
             print(f"{species_name} lines: {config.line_source.upper()} table {line_db.cache_dir}")
+
+
+def with_local_tables(
+    args: argparse.Namespace, wn_ranges: list[tuple[float, float]], temperatures_k: Iterable[float]
+) -> argparse.Namespace:
+    """Build the tables of local line files for all states and return the arguments that use them."""
+    if not uses_local_line_files(args):
+        return args
+    args = argparse.Namespace(**vars(args))
+    args.line_temperatures_k = tuple(temperatures_k)
+    prepare_mixture_local_tables(args, wn_ranges)
+    args.hitemp_tables_ready = True
+    return args
+
+
+def prepare_line_sources(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, species_names: Iterable[str], wn_ranges: Iterable[tuple[float, float]]
+) -> None:
+    """Settle the line source of every species and make sure its local files are there."""
+    wn_ranges = list(wn_ranges)
+    validate_line_sources(args, parser, species_names)
+    validate_hitemp_files(args, parser, wn_ranges)
+    download_exomol_species(args, parser, wn_ranges)
+
+
+def composition_line_species(composition: str) -> list[str]:
+    return [name for name, _ in line_supported_species(parse_composition(composition))]
 
 
 def _find_binary_pairs(composition: dict[str, float]) -> tuple[tuple[str, str, str, str], ...]:
@@ -749,9 +780,7 @@ def build_atm_overview_parser() -> argparse.ArgumentParser:
 def main_atm_overview() -> None:
     parser = build_atm_overview_parser()
     args = parser.parse_args()
-    validate_line_sources(args, parser, [name for name, _ in line_supported_species(parse_composition(args.composition))])
-    validate_hitemp_files(args, parser, args.wn_ranges)
-    download_exomol_species(args, parser, args.wn_ranges)
+    prepare_line_sources(args, parser, composition_line_species(args.composition), args.wn_ranges)
     run_atm_overview(args)
 
 
@@ -763,12 +792,7 @@ def run_atm_overview(args: argparse.Namespace) -> None:
 
     wn_ranges = list(args.wn_ranges)
     state_pairs = _state_pairs(args)
-    if uses_local_line_files(args):
-        temperatures = [temperature_k for temperature_k, _ in state_pairs]
-        args = argparse.Namespace(**vars(args))
-        args.line_temperatures_k = tuple(temperatures)
-        prepare_mixture_local_tables(args, wn_ranges)
-        args.hitemp_tables_ready = True
+    args = with_local_tables(args, wn_ranges, [temperature_k for temperature_k, _ in state_pairs])
     tasks: list[tuple[argparse.Namespace, tuple[float, float]]] = []
     page_metadata: list[tuple[float, float, tuple[float, float]]] = []
     for temperature_k, pressure_bar in state_pairs:

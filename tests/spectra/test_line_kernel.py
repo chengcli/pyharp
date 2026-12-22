@@ -213,6 +213,9 @@ def test_cpp_kernel_handles_empty_input_and_rejects_unsorted_grids(tmp_path):
         voigt_cross_section_cpp(lines, np.array([661.0, 660.0]), **kernel_options())
     with pytest.raises(ValueError, match="gamma_H2"):
         voigt_cross_section_cpp(lines, np.array([660.0]), **kernel_options(diluent={"H2": 1.0}))
+    dtype = [(name, "<f4" if name == "gamma_air" else lines.dtype[name]) for name in lines.dtype.names]
+    with pytest.raises(ValueError, match="gamma_air must be float64"):
+        voigt_cross_section_cpp(lines.astype(dtype), np.array([660.0]), **kernel_options(diluent={"air": 1.0}))
 
 
 def test_load_line_table_caches_and_refreshes(tmp_path):

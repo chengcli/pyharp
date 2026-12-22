@@ -24,6 +24,7 @@ from .exomol_lines import (
     _interpolate_partition_sum,
     _line_list_broadening,
     _select_transitions,
+    partition_sum_note,
     read_partition_function,
     read_states,
 )
@@ -41,6 +42,7 @@ class StreamResult:
     cross_section: np.ndarray
     transitions_read: int
     transitions_used: int
+    warnings: tuple[str, ...] = ()
 
 
 def stream_cross_sections(
@@ -65,7 +67,8 @@ def stream_cross_sections(
     ``diluent`` gives the broadener fractions; each needs a ``.broad`` file, except that
     ``air`` and ``self`` fall back to the ``.def`` default. ``workers`` threads each take one
     transition file at a time and hold one copy of the output. ``progress`` is called with
-    the number of finished and of all files.
+    the number of finished and of all files. The files are added in the order they finish,
+    so runs with several workers can differ in the last bits.
     """
     try:
         from ._line_kernel import accumulate_transitions
@@ -80,36 +83,37 @@ def stream_cross_sections(
     temperatures = np.unique([float(temperature) for temperature, _ in states])
     nodes = [(int(np.searchsorted(temperatures, float(t))), float(p)) for t, p in states]
     total = np.zeros((len(states), grid.size))
-    counts = [0, 0]
+    counts = [0, 0, 0]
+    warnings = []
     lock = Lock()
     finished = 0
     selected = [_transition_files(item, grid, wing_cm1) for item in line_lists]
     n_files = sum(len(paths) for paths in selected)
 
     for item, paths in zip(line_lists, selected):
-        inputs = _state_inputs(
+        inputs, warning = _state_inputs(
             item, temperatures, diluent, float(abundance(molecule_id, item.local_iso_id)),
             _doppler(molecule_id, item.local_iso_id, temperatures, molecular_mass, boltzmann_cgs, speed_of_light_cgs),
         )
+        if warning is not None:
+            warnings.append(warning)
 
         def run(path: Path) -> None:
             nonlocal finished
             partial = np.zeros_like(total)
-            read = used = 0
+            block_counts = np.zeros(3, dtype=np.int64)
             try:
                 for text in iter_text_blocks(path, _READ_BYTES):
-                    block = accumulate_transitions(
+                    block_counts += accumulate_transitions(
                         text, **inputs, nodes=nodes, grid=grid, sigma=partial, threshold=float(intensity_threshold),
                         wing=float(wing_cm1), subtract_wing_pedestal=bool(subtract_wing_pedestal),
                         weideman_l=_WEIDEMAN_L, weideman_a=_WEIDEMAN_A,
                     )
-                    read, used = read + block[0], used + block[1]
             except (RuntimeError, OSError, EOFError) as exc:
                 raise RuntimeError(f"{path}: {exc}") from exc
             with lock:
                 total[...] += partial
-                counts[0] += read
-                counts[1] += used
+                counts[:] = [int(a + b) for a, b in zip(counts, block_counts)]
                 finished += 1
                 if progress is not None:
                     progress(finished, n_files)
@@ -125,7 +129,12 @@ def stream_cross_sections(
                 except BaseException:
                     pool.shutdown(cancel_futures=True)
                     raise
-    return StreamResult(total, *counts)
+    if counts[2]:
+        warnings.append(
+            f"Warning: {counts[2]} of {counts[1]} transitions change J by more than 2, which suggests mislabelled "
+            "states; they use the widths of a change by 2."
+        )
+    return StreamResult(total, counts[0], counts[1], tuple(warnings))
 
 
 def iter_text_blocks(path: Path, read_bytes: int) -> Iterator[bytes]:
@@ -171,13 +180,13 @@ def _doppler(
 
 def _state_inputs(
     item: ExomolLineList, temperatures: np.ndarray, diluent: Mapping[str, float], abundance: float, doppler: np.ndarray
-) -> dict[str, np.ndarray]:
-    """Return the per-state and per-temperature arrays the kernel looks up for each transition."""
+) -> tuple[dict[str, np.ndarray], str | None]:
+    """Return the per-state and per-temperature arrays the kernel looks up, and a warning about them."""
     energy, degeneracy, j = read_states(item.states)
     two_j = np.where(np.isnan(j), -1.0, np.rint(2.0 * j)).astype(np.int32)
     table = read_partition_function(item.partition)
     q = np.array([_interpolate_partition_sum(*table, t, item.isotopologue) for t in temperatures])
-    return {
+    inputs = {
         "energy": energy,
         "degeneracy": degeneracy,
         "two_j": two_j,
@@ -187,6 +196,7 @@ def _state_inputs(
         "doppler": doppler,
         "width": _width_table(_line_list_broadening(item)[0], diluent, int(two_j.max()), temperatures),
     }
+    return inputs, partition_sum_note(item.isotopologue, energy, degeneracy, temperatures, q)
 
 
 def _width_table(

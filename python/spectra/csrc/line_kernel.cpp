@@ -7,6 +7,7 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -262,7 +263,10 @@ class TransitionReader {
     blanks();
     if (p_ == end_ || !is_digit(*p_)) fail();
     std::int64_t value = 0;
-    while (p_ < end_ && is_digit(*p_)) value = 10 * value + (*p_++ - '0');
+    while (p_ < end_ && is_digit(*p_)) {
+      if (value > 100000000000000000LL) fail();  // the next digit may overflow
+      value = 10 * value + (*p_++ - '0');
+    }
     finish();
     return value;
   }
@@ -316,8 +320,9 @@ class TransitionReader {
 
 // Adds the ExoMol transitions in a block of text to sigma[node, grid point].
 // A node is a (temperature index, pressure) pair, sorted by temperature.
-// Returns the transitions read and those with grid points in reach.
-std::pair<std::int64_t, std::int64_t> accumulate_transitions(
+// Returns the transitions read, those with grid points in reach and, of these,
+// those that change J by more than two.
+std::array<std::int64_t, 3> accumulate_transitions(
     const py::buffer& text, const Array& energy, const Array& degeneracy,
     const py::array_t<int, py::array::c_style>& two_j, const Array& boltzmann,
     const Array& strength_factor, const Array& doppler, const Array& width,
@@ -358,7 +363,7 @@ std::pair<std::int64_t, std::int64_t> accumulate_transitions(
   py::gil_scoped_release release;
   const GridSearch search(wn, n_grid);
   TransitionReader reader(begin, begin + view.size);
-  std::int64_t upper, lower, read = 0, used = 0;
+  std::int64_t upper, lower, read = 0, used = 0, odd = 0;
   double einstein_a;
   while (reader.next(&upper, &lower, &einstein_a)) {
     ++read;
@@ -372,9 +377,13 @@ std::pair<std::int64_t, std::int64_t> accumulate_transitions(
     const py::ssize_t hi = search.above(nu + wing);
     if (lo >= hi) continue;
     ++used;
-    const int branch = (jj[upper] - jj[lower]) / 2 + 2;
-    if (branch < 0 || branch > 4 || jj[lower] >= n_j)
-      throw std::runtime_error("a transition changes J by more than two");
+    if (jj[lower] >= n_j)
+      throw std::runtime_error("a state has a J beyond the width table");
+    int branch = (jj[upper] - jj[lower]) / 2 + 2;
+    if (branch < 0 || branch > 4) {  // a mislabelled state; J only sets widths
+      ++odd;
+      branch = branch < 0 ? 0 : 4;
+    }
     const double* gamma = w + (jj[lower] * 5 + branch) * n_t;
     const double *b_up = b + upper * n_t, *b_lo = b + lower * n_t;
     const double common = g[upper] * einstein_a / (nu * nu);
@@ -396,7 +405,7 @@ std::pair<std::int64_t, std::int64_t> accumulate_transitions(
       }
     }
   }
-  return {read, used};
+  return {read, used, odd};
 }
 
 }  // namespace

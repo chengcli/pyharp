@@ -13,6 +13,7 @@ import tempfile
 from textwrap import dedent
 
 from . import atm_overview, hitran_cia_plot, hitran_molecule_plot
+from .config import resolve_hitran_species
 from .utils import _format_value, default_hitran_dir, default_output_path, parse_wn_range, process_pool_context
 from .hitran_molecule_plot import _SplitSpeciesAction
 from .hitran_molecule_utils import selected_pressure_bars as _selected_pressure_bars
@@ -252,6 +253,36 @@ def _as_molecule_overview_batch_args(args: argparse.Namespace, *, species: list[
     )
 
 
+_LINE_SOURCE_FIELDS = ("hitemp_dir", "exomol_dir", "line_sources", "line_temperatures_k", "hitemp_tables_ready")
+
+
+def _line_source_fields(args: argparse.Namespace) -> dict[str, object]:
+    return {name: getattr(args, name) for name in _LINE_SOURCE_FIELDS if hasattr(args, name)}
+
+
+def _add_line_source_arguments(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("line sources for --composition")
+    group.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files. Species found there use HITEMP lines.")
+    atm_overview.add_exomol_arguments(group)
+
+
+def _prepare_plot_line_sources(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    """Settle the line sources of a mixture; single species are plotted from HITRAN lines only."""
+    if getattr(args, "composition", None):
+        wn_ranges = getattr(args, "wn_ranges", None) or [getattr(args, "wn_range", None) or (20.0, 2500.0)]
+        atm_overview.prepare_line_sources(args, parser, atm_overview.composition_line_species(args.composition), wn_ranges)
+        return
+    if any(getattr(args, name, None) for name in ("hitemp_dir", "exomol_dir", "line_sources")):
+        parser.error("--hitemp-dir, --exomol-dir and --line-source need --composition")
+    species = getattr(args, "species", None) or []
+    for name in [species] if isinstance(species, str) else species:
+        if not resolve_hitran_species(name).in_hitran:
+            parser.error(
+                f"HITRAN has no {name} lines, and --species plots HITRAN lines only; "
+                f"use pyharp-dump, or --composition {name}:1 where the command has it"
+            )
+
+
 def _as_atm_overview_args(args: argparse.Namespace, *, wn_ranges: list[tuple[float, float]]) -> argparse.Namespace:
     return argparse.Namespace(
         hitran_dir=args.hitran_dir,
@@ -264,6 +295,7 @@ def _as_atm_overview_args(args: argparse.Namespace, *, wn_ranges: list[tuple[flo
         refresh_hitran=args.refresh_hitran,
         refresh_cia=args.refresh_cia,
         broadening_composition=getattr(args, "broadening_composition", None),
+        **_line_source_fields(args),
         figure=args.figure
         or _default_figure(
             target_name=args.composition,
@@ -290,6 +322,7 @@ def _as_atm_args(args: argparse.Namespace, *, plot_type: str, wn_range: tuple[fl
         refresh_hitran=args.refresh_hitran,
         refresh_cia=args.refresh_cia,
         broadening_composition=getattr(args, "broadening_composition", None),
+        **_line_source_fields(args),
         figure=args.figure
         or _default_figure(
             target_name=args.composition,
@@ -481,6 +514,7 @@ def build_parser() -> argparse.ArgumentParser:
         _add_common_arguments(subparser)
         _add_state_arguments(subparser)
         _add_selector_arguments(subparser, include_composition=True)
+        _add_line_source_arguments(subparser)
         _add_cache_arguments(subparser)
         subparser.add_argument("--filename", default=None, metavar="FILE", help="Use a specific CIA filename for --pair targets.")
         subparser.add_argument("--cia-dir", type=Path, default=None, metavar="DIR", help="Directory for alternate CIA tables. HITRAN uses hitran/; xiz/orton use orton_xiz_cia/ by default.")
@@ -518,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="One or more molecular targets. Accepts space-separated or comma-separated names.",
     )
     overview.add_argument("--composition", default=None, metavar="SPECIES:FRACTION,...", help="Gas mixture target, for example H2O:0.1,H2:0.9.")
+    _add_line_source_arguments(overview)
     _add_cache_arguments(overview)
     overview.add_argument("--cia-filename", default=None, metavar="FILE", help="Optional CIA filename to include for molecular overview pages.")
     overview.add_argument("--cia-pair", default=None, metavar="PAIR", help="Optional CIA pair to include for molecular overview pages.")
@@ -536,6 +571,9 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     _validate_state_grid(args, parser)
+    if args.command in {"attenuation", "transmission", "overview"}:
+        _validate_single_selector(args, parser)
+    _prepare_plot_line_sources(args, parser)
     state_pairs = list(zip(_selected_temperatures(args), _selected_pressure_bars(args), strict=True))
 
     if args.command == "xsection":
@@ -567,6 +605,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.composition:
             tasks = []
             wn_range = args.wn_range or (20.0, 2500.0)
+            args = atm_overview.with_local_tables(args, [wn_range], [temperature_k for temperature_k, _ in state_pairs])
             for temperature_k, pressure_bar in state_pairs:
                 state_args = _args_for_state(args, temperature_k=temperature_k, pressure_bar=pressure_bar)
                 default_path = _default_figure(
@@ -637,8 +676,6 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == "overview":
-        if args.composition and args.species:
-            parser.error("choose only one of --composition or --species")
         wn_ranges = args.wn_ranges or [(20.0, 2500.0)]
         temperatures = _selected_temperatures(args)
         pressures = _selected_pressure_bars(args)

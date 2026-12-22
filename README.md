@@ -93,10 +93,11 @@ pyharp-dump xsection --pair H2-H2 --cia-model xiz --h2-state eq --temperature-k 
 pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
-To use ExoMol lines, pass a directory for the files:
+To use ExoMol lines, pass a directory for the files. Each species gets a subdirectory;
+without `--exomol-dir` the files go to `exomol_lists` under `--hitran-dir`:
 
 ```bash
-pyharp-dump xsection --species CO --exomol-dir exomol/CO --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
+pyharp-dump xsection --species CO --exomol-dir exomol --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
 ```
 
 `--species` and `--composition` take any molecule of HITRAN or ExoMol, for example
@@ -108,7 +109,8 @@ then only the isotopologues present are included. The files are read once for al
 ranges, temperatures and pressures, and no line table is written, so billion-line
 lists such as H2O POKAZATEL work too. In a `--composition`, species without files keep
 HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
-option if a species has both HITEMP and ExoMol files.
+option if a species has both HITEMP and ExoMol files. `pyharp-plot` with `--composition`
+takes these options too, but it draws single lines and so writes a line table.
 
 HITEMP files need a free HITRAN login, so download them yourself from
 <https://hitran.org/hitemp/> and pass their directory with `--hitemp-dir`; if a file is

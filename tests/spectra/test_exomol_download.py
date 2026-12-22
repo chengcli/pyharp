@@ -1,6 +1,8 @@
 import argparse
 import io
 import json
+import threading
+import time
 from urllib.error import HTTPError
 from urllib.parse import unquote
 
@@ -18,17 +20,17 @@ BROAD = b"a0 0.0800 0.600 0\n"
 
 
 class Response(io.BytesIO):
-    def __init__(self, data, status, size):
+    def __init__(self, data, status, size, etag=None):
         super().__init__(data)
         self.status = status
-        self.headers = {"Content-Length": str(size)}
+        self.headers = {"Content-Length": str(size), **({"ETag": etag} if etag else {})}
 
 
 class Server:
     """Serves ``files`` (path below /db) and the API listing in place of ExoMol."""
 
     def __init__(self):
-        self.files, self.listing, self.log, self.cut = {}, {}, [], {}
+        self.files, self.listing, self.log, self.cut, self.etags = {}, {}, [], {}, {}
 
     def add(self, molecule, iso, dataset, transitions, *, listed=None, recommended=True, top=3000.0, count=None):
         folder, stem = f"{molecule}/{iso}/{dataset}", f"{iso}__{dataset}"
@@ -59,7 +61,7 @@ class Server:
             raise HTTPError(url, 404, "Not Found", {}, None)
         data = self.files[path]
         if request.get_method() == "HEAD":
-            return Response(b"", 200, len(data))
+            return Response(b"", 200, len(data), self.etags.get(path))
         start = int((request.get_header("Range") or "bytes=0-")[6:-1])
         body = data[start:]
         if self.cut.pop(path, False):
@@ -151,7 +153,7 @@ def test_interrupted_download_resumes(tmp_path, server):
 def test_failed_download_does_not_look_complete(tmp_path, server, monkeypatch):
     server.add("TiO", "48Ti-16O", "Toto", {"": LINE})
     fetch = exomol_download._fetch
-    monkeypatch.setattr(exomol_download, "_fetch", lambda file, progress: (_ for _ in ()).throw(RuntimeError("cut")) if ".trans" in file.path.name else fetch(file, progress))
+    monkeypatch.setattr(exomol_download, "_fetch", lambda file, *rest: (_ for _ in ()).throw(RuntimeError("cut")) if ".trans" in file.path.name else fetch(file, *rest))
     with pytest.raises(RuntimeError, match="cut"):
         download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
     with pytest.raises(FileNotFoundError):
@@ -160,6 +162,134 @@ def test_failed_download_does_not_look_complete(tmp_path, server, monkeypatch):
     server.log.clear()
     download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
     assert server.fetched() == {"48Ti-16O__Toto.trans.bz2", "48Ti-16O__Toto.states.bz2"}
+
+
+def states_names(folder):
+    return [item.isotopologue for item in find_exomol_line_lists(folder, "TiO")]
+
+
+def test_an_interruption_between_isotopologues_is_completed(tmp_path, server, monkeypatch):
+    for iso in ("48Ti-16O", "46Ti-16O"):
+        server.add("TiO", iso, "Toto", {"": LINE})
+    fetch = exomol_download._fetch
+
+    def fail(file, *rest):
+        if file.path.name == "46Ti-16O__Toto.states.bz2":
+            raise RuntimeError("cut")
+        fetch(file, *rest)
+
+    monkeypatch.setattr(exomol_download, "_fetch", fail)
+    monkeypatch.setattr(exomol_download, "_WORKERS", 1)
+    with pytest.raises(RuntimeError, match="cut"):
+        download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert states_names(tmp_path) == ["48Ti-16O"]
+    monkeypatch.setattr(exomol_download, "_fetch", fetch)
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert server.fetched() == {"46Ti-16O__Toto.states.bz2"}
+    assert states_names(tmp_path) == ["46Ti-16O", "48Ti-16O"]
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert server.log == []
+
+
+def test_an_absent_isotopologue_is_reported(tmp_path, server, capsys):
+    for iso in ("48Ti-16O", "46Ti-16O"):
+        server.add("TiO", iso, "Toto", {"": LINE})
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    (tmp_path / "TiO" / "46Ti-16O__Toto.states.bz2").unlink()
+    capsys.readouterr()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert "46Ti-16O (8.2%)" in capsys.readouterr().out
+
+
+def test_a_range_above_the_line_list_downloads_nothing(tmp_path, server):
+    server.add("TiO", "48Ti-16O", "Toto", CHUNKS)
+    with pytest.raises(RuntimeError, match="48Ti-16O__Toto ends at 3000 cm"):
+        download_missing_exomol_files(tmp_path, ["TiO"], [(5000.0, 5100.0)])
+    assert server.fetched() == set() and list(tmp_path.iterdir()) == []
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert states_names(tmp_path) == ["48Ti-16O"]
+
+
+def test_an_isotopologue_that_ends_below_the_range_is_fetched_later(tmp_path, server):
+    server.add("TiO", "48Ti-16O", "Toto", CHUNKS)
+    server.add("TiO", "46Ti-16O", "Toto", {"__00000-01000": "", "__01000-02000": LINE}, top=2000.0)
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2500.0, 2600.0)])
+    assert states_names(tmp_path) == ["48Ti-16O"]
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2500.0, 2600.0)])
+    assert server.log == []
+    download_missing_exomol_files(tmp_path, ["TiO"], [(1500.0, 1600.0)])
+    assert states_names(tmp_path) == ["46Ti-16O", "48Ti-16O"]
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(1500.0, 1600.0)])
+    assert server.log == []
+
+
+def test_a_partial_file_of_a_replaced_version_is_not_used(tmp_path, server):
+    server.add("TiO", "48Ti-16O", "Toto", {"": LINE * 50})
+    path = "TiO/48Ti-16O/Toto/48Ti-16O__Toto.pf"
+    folder = tmp_path / "TiO"
+    folder.mkdir()
+    size = len(server.files[path])
+    old = exomol_download.RemoteFile("", folder / "48Ti-16O__Toto.pf", size, '"old"').part
+    new = exomol_download.RemoteFile("", folder / "48Ti-16O__Toto.pf", size, '"new"').part
+    server.etags[path] = '"new"'
+    old.write_bytes(b"x" * 100)
+    new.write_bytes(server.files[path][:100])
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert (folder / "48Ti-16O__Toto.pf").read_bytes() == server.files[path]
+    assert ("GET", path, "bytes=100-") in server.log
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_only_the_remaining_bytes_need_confirmation(tmp_path, server, monkeypatch, capsys):
+    server.add("TiO", "48Ti-16O", "Toto", {"": LINE})
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    pf = tmp_path / "TiO" / "48Ti-16O__Toto.pf"
+    data = pf.read_bytes()
+    pf.unlink()
+    exomol_download.RemoteFile("", pf, len(data)).part.write_bytes(data[:-5])
+    (tmp_path / "TiO" / "download_incomplete").touch()
+    monkeypatch.setattr(exomol_download, "CONFIRM_BYTES", 10.0)
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert pf.read_bytes() == data
+
+
+def test_ctrl_c_stops_the_files_in_flight(tmp_path, server, monkeypatch):
+    server.add("TiO", "48Ti-16O", "Toto", {"": LINE})
+    started, stopped = threading.Event(), []
+
+    class Endless(Response):
+        def read1(self, size=-1):
+            started.set()
+            time.sleep(0.01)
+            return b"x"
+
+    def slow(request, timeout=None):
+        response = server.open(request, timeout)
+        if request.get_method() == "GET" and request.full_url.endswith(".pf"):
+            return Endless(b"", 200, 10**9)
+        return response
+
+    monkeypatch.setattr(exomol_download, "urlopen", slow)
+    fetch = exomol_download._fetch
+
+    def interrupting(file, *rest):
+        if file.path.name.endswith(".pf"):
+            try:
+                fetch(file, *rest)
+            except RuntimeError as exc:
+                stopped.append(str(exc))
+            return
+        assert started.wait(10.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(exomol_download, "_fetch", interrupting)
+    with pytest.raises(KeyboardInterrupt):
+        download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert stopped == ["The ExoMol download was stopped."]
 
 
 @pytest.mark.parametrize("answer", ["n", "", None])
@@ -176,7 +306,7 @@ def test_large_download_needs_a_yes(tmp_path, server, monkeypatch, answer):
     monkeypatch.setattr("builtins.input", reply)
     with pytest.raises(RuntimeError, match="not confirmed"):
         download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
-    assert server.fetched() == set()
+    assert server.fetched() == set() and list(tmp_path.iterdir()) == []
     monkeypatch.setattr("builtins.input", lambda question: "y")
     download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
     assert find_exomol_line_lists(tmp_path, "TiO")

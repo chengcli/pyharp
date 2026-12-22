@@ -242,6 +242,9 @@ def voigt_cross_section_cpp(
             raise ValueError(f"Table has no gamma_{broadener}; resolve the diluent to air/self first.")
         exponent = f"n_{broadener}" if f"n_{broadener}" in fields else "n_air"
         delta = fields[f"delta_{broadener}"][1] if f"delta_{broadener}" in fields else -1
+        for name in (f"gamma_{broadener}", exponent, f"delta_{broadener}"):
+            if name in fields and fields[name][0] != np.dtype("f8"):  # the kernel reads native 8-byte floats
+                raise ValueError(f"line field {name} must be float64")
         broadeners.append((float(fraction), fields[f"gamma_{broadener}"][1], fields[exponent][1], delta))
     isotopologues = []
     for molec, iso in _isotopologues(lines):

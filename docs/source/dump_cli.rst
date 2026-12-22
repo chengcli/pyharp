@@ -124,7 +124,8 @@ Shared Options
 ``--line-engine {hapi,fast,cpp}``
     Calculator for HITRAN and HITEMP lines. ``hapi`` is the default. ``fast``
     (numpy) and ``cpp`` (compiled) use the same line model and run faster;
-    ``cpp`` is the fastest. ExoMol lines always use ``cpp``.
+    ``cpp`` is the fastest. ``pyharp-dump`` always uses ``cpp`` for
+    ExoMol lines.
 
 ``--cia-dir path``
     Directory used for alternate CIA tables when ``--cia-model`` is ``xiz``
@@ -191,7 +192,7 @@ Line Sources
      - H2O, CO2, N2O, CO, CH4, NO, NO2, OH
      - Download them yourself; pass ``--hitemp-dir``.
    * - ExoMol
-     - 102, such as TiO, VO, FeH, SiO and H3+
+     - 103, such as TiO, VO, FeH, SiO and H3+
      - Downloaded automatically into ``--exomol-dir``.
 
 The source of each species is chosen as follows:
@@ -234,18 +235,26 @@ ExoMol
 pyharp downloads the line list that ExoMol recommends, for isotopologues above
 5% natural abundance, and only the wavenumbers the run needs. Later runs add the
 files they lack, and interrupted downloads resume. Without ``--exomol-dir`` the
-files go to ``exomol_lists`` under ``--hitran-dir``.
+files go to ``exomol_lists`` under ``--hitran-dir``. Each species gets a
+subdirectory.
 
 Downloads above 1 GB ask for confirmation. Some lists are very large: H2O
 POKAZATEL is about 50 GB in all. Batch jobs cannot answer the question, so
-download large lists first by running the command in a terminal.
+download large lists first by running the command in a terminal, or answer it
+in the script with ``echo y | pyharp-dump ...``.
 
 You can also put files into the directory yourself, with their original names:
 ``.states``, ``.trans``, ``.pf``, ``.def`` and ``.broad``. Then only the
 isotopologues present are included.
 
 The transition files are read once for all ranges, temperatures and pressures.
-All lines are summed and no line table is written.
+All lines are summed and no line table is written. ``pyharp-plot`` with
+``--composition`` does write a table under ``--hitran-dir``, because it draws
+single lines; it prints the expected size first.
+
+pyharp warns if the ``.pf`` partition function differs by more than 5% from the
+sum over the ``.states`` file. Line strengths scale with its inverse, so check
+the data on the ExoMol page of the molecule.
 
 Broadening Behavior
 -------------------
@@ -263,7 +272,14 @@ Many ExoMol molecules have no measured air or self widths. pyharp then uses the
 default of the ``.def`` file. If that is empty too, air and self widths stand in
 for each other, and with neither it uses 0.07 cm\ :sup:`-1`/bar with a
 temperature exponent of 0.5. The printed summary says which was used. Check it
-at high pressure, where line widths matter most.
+at high pressure, where line widths matter most. For HF, for example, the
+default is 0.071 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
+0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
+have no self widths, and the air widths used instead (0.048 to 0.067) are far
+above the HITRAN self width of 0.0025.
+
+For molecules such as H2O, H2S and NH3, some ExoMol files list widths by J and
+K. pyharp uses their mean over K for each J.
 
 H2O MT_CKD continuum components
 -------------------------------

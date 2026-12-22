@@ -149,6 +149,12 @@ Shared Options
     ``xiz``/``orton`` tables. ``--cia-model 2011`` ignores it for H2-H2 and
     H2-He.
 
+``--exomol-dir path``, ``--hitemp-dir path`` and ``--line-source SPECIES:SOURCE,...``
+    Line sources for ``--composition``, as described for ``pyharp-dump`` in
+    :doc:`dump_cli`. ``--species`` plots HITRAN lines only. ExoMol lines are
+    first written to a table under ``--hitran-dir``, which can be large for
+    long line lists.
+
 ``--refresh-hitran`` and ``--refresh-cia``
     Re-download cached HITRAN line or CIA data.
 
@@ -162,7 +168,7 @@ Shared Options
 
 ``--broadening-composition BROADENER:FRACTION,...``
     Line-broadening gas composition for molecular line calculations. This
-    option affects HITRAN line absorption only, not CIA-only ``--pair``
+    option affects line absorption only, not CIA-only ``--pair``
     workflows.
 
 Target Selection
