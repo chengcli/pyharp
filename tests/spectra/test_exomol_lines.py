@@ -4,19 +4,35 @@ import re
 
 import numpy as np
 import pytest
+import xarray as xr
 
+from pyharp.spectra import exomol_stream
 from pyharp.spectra.atm_overview import line_source_options, parse_line_sources
-from pyharp.spectra.config import SpectralBandConfig, SpectroscopyConfig
+from pyharp.spectra.config import (
+    SpectralBandConfig,
+    SpectroscopyConfig,
+    resolve_hitran_species,
+    supported_hitran_species_names,
+)
 from pyharp.spectra.dump_cli import build_parser, main
 from pyharp.spectra.exomol_lines import (
-    EXOMOL_ISOTOPOLOGUES,
     find_exomol_line_lists,
     has_exomol_files,
     load_exomol_table,
     read_broadening,
     read_states,
 )
-from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list
+from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list, stream_exomol_lines
+from pyharp.spectra.molecules import (
+    EXOMOL_ISOTOPOLOGUES,
+    HITRAN_MOLECULES,
+    MOLECULE_IDS,
+    NUCLIDES,
+    abundance,
+    molecular_mass,
+    natural_abundance,
+    nuclides,
+)
 
 hapi = pytest.importorskip("hapi")
 
@@ -63,12 +79,72 @@ def prepared(tmp_path, exomol_dir, **overrides):
     return config, line_db
 
 
-def test_isotopologue_order_matches_hitran_masses():
+def test_every_exomol_isotopologue_matches_its_hitran_id_or_nuclides():
     for species, names in EXOMOL_ISOTOPOLOGUES.items():
-        molecule = {"H2O": 1, "CO2": 2, "O3": 3, "CO": 5, "CH4": 6, "O2": 7, "NH3": 11, "N2": 22, "H2S": 31, "H2": 45}[species]
-        for iso_id, name in enumerate(names, start=1):
-            mass = sum(int(a) * int(n or 1) for a, n in re.findall(r"(\d+)[A-Z][a-z]?(\d*)", name))
-            assert hapi.molecularMass(molecule, iso_id) == pytest.approx(mass, abs=0.12), (species, name)
+        molecule = MOLECULE_IDS[species]
+        assert len(set(names.values())) == len(names)
+        for name, iso_id in names.items():
+            mass = sum(count * NUCLIDES[nuclide][0] for nuclide, count in nuclides(name))
+            assert molecular_mass(molecule, iso_id) == pytest.approx(mass, abs=0.01), (species, name)
+            if iso_id <= 100:
+                assert hapi.ISO[(molecule, iso_id)][4].replace("p", "+") == species
+                assert natural_abundance(name) == pytest.approx(hapi.abundance(molecule, iso_id), rel=0.08), (species, name)
+        if max(names.values()) > 100:
+            assert sum(natural_abundance(name) for name in names) <= 1.0 + 1e-3
+
+
+def test_hitran_molecules_match_hapi():
+    ids = {}
+    for (molecule, iso_id), entry in hapi.ISO.items():
+        ids.setdefault((molecule, entry[4]), set()).add(iso_id)
+    assert len(ids) == len(HITRAN_MOLECULES)
+    for (molecule, name), isotopologues in ids.items():
+        species = resolve_hitran_species(name)  # also HAPI's NOp and H3p
+        assert HITRAN_MOLECULES[species.name] == (molecule, len(isotopologues))
+        assert species.molecule_id == molecule and species.in_hitran
+        assert set(species.isotopologue_ids) <= isotopologues
+    prefixes = {resolve_hitran_species(name).line_table_prefix for name in supported_hitran_species_names()}
+    assert len(prefixes) == len(supported_hitran_species_names()) == len(MOLECULE_IDS)
+
+
+def test_natural_abundance_counts_equivalent_arrangements():
+    assert natural_abundance("12C-13C") == pytest.approx(2 * 0.9893 * 0.0107)
+    assert natural_abundance("12C-12C-13C") == pytest.approx(2 * natural_abundance("12C-13C-12C"))
+    assert natural_abundance("1H2-2H_p") == pytest.approx(3 * 0.99984426**2 * 0.00015574)
+    assert natural_abundance("48Ti-16O") == pytest.approx(0.7372 * 0.99757)
+    assert natural_abundance("trans-31P2-1H-2H") == pytest.approx(2 * 0.99984426 * 0.00015574)
+    assert natural_abundance("1H2-15O") == 0.0
+
+
+@pytest.mark.parametrize(
+    ("species", "iso", "variable"), [("TiO", "48Ti-16O", "sigma_line_tio"), ("H3O+", "1H3-16O_p", "sigma_line_h3o_p")]
+)
+def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, capsys, species, iso, variable):
+    write_line_list(tmp_path / "db", iso=iso)
+    grid = ["--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
+    db = ["--exomol-dir", str(tmp_path / "db")]
+    monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", "--species", species.lower(), *db, *grid, "--output", str(tmp_path / "a.nc")])
+    main()
+    alone = xr.load_dataset(tmp_path / "a.nc")
+    assert alone[variable].max() > 0.0
+    composition = ["--composition", f"He:0.99,{species}:0.01", "--broadening-composition", "self:1"]
+    monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", *composition, *db, *grid, "--output", str(tmp_path / "b.nc")])
+    main()
+    mixed = xr.load_dataset(tmp_path / "b.nc")
+    np.testing.assert_allclose(mixed[variable], alone[variable], rtol=1e-12)
+    molecule = resolve_hitran_species(species).molecule_id
+    assert abundance(molecule, EXOMOL_ISOTOPOLOGUES[species][iso]) == natural_abundance(iso)
+    monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", "--species", species, *grid])
+    with pytest.raises(SystemExit):
+        main()
+    assert f"HITRAN has no {species} lines" in capsys.readouterr().err
+
+
+def test_isotopologues_without_natural_abundance_are_left_out(tmp_path):
+    write_line_list(tmp_path / "db", iso="1H2-15O")
+    config = config_for(tmp_path, tmp_path / "db", species_name="H2O")
+    with pytest.raises(ValueError, match="naturally occurring"):
+        stream_exomol_lines(config, [BAND], [(300.0, 1.0e5)])
 
 
 def test_read_states_ignores_quotes_and_marks_missing_ids(tmp_path):
@@ -232,9 +308,8 @@ def test_parse_line_sources_rejects_bad_values(value):
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
-        ([], "need --line-engine fast"),
-        (["--line-engine", "fast", "--line-source", "CO2:exomol"], "not computed"),
-        (["--line-engine", "fast", "--exomol-dir", "EMPTY"], "contains no ExoMol line list"),
+        (["--line-source", "CO2:exomol"], "not computed"),
+        (["--exomol-dir", "EMPTY"], "contains no ExoMol line list"),
     ],
 )
 def test_dump_cli_rejects_unusable_options(tmp_path, monkeypatch, capsys, extra, message):
@@ -253,3 +328,68 @@ def test_dump_parser_accepts_exomol_options():
         ["xsection", "--species", "CO", "--exomol-dir", "db", "--line-source", "CO:exomol,H2O:hitemp", "--line-engine", "fast"]
     )
     assert args.line_sources == {"CO": "exomol", "H2O": "hitemp"}
+
+
+@pytest.mark.parametrize("target", [["--species", "CO"], ["--composition", "He:0.9,CO:0.1"]], ids=["species", "composition"])
+@pytest.mark.parametrize("command", ["xsection", "transmission"])
+def test_dump_streams_and_matches_the_table(tmp_path, monkeypatch, capsys, command, target):
+    write_line_list(tmp_path / "db")
+    write_line_list(tmp_path / "db", iso="13C-16O", trans=TRANS[:2], q_scale=2.0)
+    passes = []
+    original = exomol_stream.iter_text_blocks
+    monkeypatch.setattr(exomol_stream, "iter_text_blocks", lambda path, size: passes.append(path) or original(path, size))
+    ranges = [(2100, 2140), (2120, 2180)]
+    results = {}
+    for engine in ("cpp", "fast"):
+        if engine == "fast":  # the reference: a line table and the numpy engine
+            monkeypatch.setattr("pyharp.spectra.dump_cli.stream_exomol_species", lambda *args, **kwargs: {})
+        monkeypatch.setattr("sys.argv", [
+            "pyharp-dump", command, *target, "--exomol-dir", str(tmp_path / "db"), *(["--line-engine", "fast"] if engine == "fast" else []),
+            "--hitran-dir", str(tmp_path / engine), "--output", str(tmp_path / f"{engine}.nc"), "--resolution", "0.1",
+            "--temperature-k", "300,900", "--pressure-bar", "1,0.01", "--del-temperature-k=-20,0,20",
+            "--broadening-composition", "H2:0.8,He:0.2", *(f"--wn-range={lo},{hi}" for lo, hi in ranges),
+        ])
+        main()
+        results[engine] = [xr.load_dataset(tmp_path / f"{engine}_{lo}_{hi}.nc") for lo, hi in ranges]
+        output = capsys.readouterr().out
+        assert "fallback: he->air" in output or target[0] == "--composition"
+    assert len(passes) == 2  # one pass per file for all ranges and states
+    assert not (tmp_path / "cpp" / "exomol").exists()
+    for fast, cpp in zip(results["fast"], results["cpp"]):
+        assert fast.sizes["del_temperature"] == 3 and fast.sizes["pressure"] == 2
+        assert list(fast.variables) == list(cpp.variables) and fast.attrs == cpp.attrs
+        for name in fast.data_vars:
+            np.testing.assert_allclose(cpp[name], fast[name], rtol=1e-9, atol=0.0, err_msg=name)
+        varying = [name for name in fast.data_vars if "co" in name and fast[name].dims[-1] == "wavenumber"]
+        assert varying and all(float(fast[name].std()) > 0.0 for name in varying)
+
+
+def test_streaming_ignores_missing_chunks_between_ranges_and_reports_no_lines(tmp_path):
+    root = write_line_list(tmp_path / "db", trans_suffix="__02100-02200.trans.bz2")
+    config = config_for(tmp_path, root, line_engine="cpp", min_line_strength=0.0)
+    band = SpectralBandConfig("b", 2130.0, 2160.0, 1.0)
+    [[provider]] = stream_exomol_lines(config, [band], [(300.0, 1.0e5)])
+    assert provider.cross_section_cm2_molecule(band.grid(), 300.0, 1.0e5).max() > 0.0
+    with pytest.raises(ValueError, match="another grid, temperature or pressure"):
+        provider.cross_section_cm2_molecule(band.grid(), 301.0, 1.0e5)
+    with pytest.raises(FileNotFoundError, match="missing chunks"):
+        stream_exomol_lines(config, [band, SpectralBandConfig("c", 3000.0, 3010.0, 1.0)], [(300.0, 1.0e5)])
+    (root / "12C-16O__Test__03000-04400.trans").write_text("")
+    bands = [band, SpectralBandConfig("c", 3100.0, 3110.0, 1.0)]  # nothing is needed from 2200-3000
+    [[near], [far]] = stream_exomol_lines(config, bands, [(300.0, 1.0e5)], workers=2)
+    np.testing.assert_array_equal(near.sigma_cm2_molecule, provider.sigma_cm2_molecule)
+    assert not far.sigma_cm2_molecule.any()
+    with pytest.raises(RuntimeError, match="No ExoMol lines"):
+        stream_exomol_lines(config, bands[1:], [(300.0, 1.0e5)])
+
+
+def test_dump_reports_a_missing_continuum_file_before_streaming(tmp_path, monkeypatch):
+    write_line_list(tmp_path / "db", iso="1H2-16O")
+    monkeypatch.setattr("pyharp.spectra.mt_ckd_h2o.default_mt_ckd_h2o_data_path", lambda: tmp_path / "none.nc")
+    monkeypatch.setattr(exomol_stream, "iter_text_blocks", lambda *args: pytest.fail("streamed"))
+    monkeypatch.setattr("sys.argv", [
+        "pyharp-dump", "xsection", "--species", "H2O", "--exomol-dir", str(tmp_path / "db"),
+        "--hitran-dir", str(tmp_path / "h"), "--wn-range=2100,2200",
+    ])
+    with pytest.raises(FileNotFoundError, match="MT_CKD_H2O"):
+        main()

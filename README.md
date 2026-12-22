@@ -95,16 +95,22 @@ pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 
 To use ExoMol lines, download a line list's `.states`, `.trans`, `.pf` and `.def`
 files and the isotopologue's `.broad` files, keep their original names, and pass
-the directory with the fast line engine:
+the directory:
 
 ```bash
-pyharp-dump xsection --species CO --exomol-dir exomol/CO --line-engine fast --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
+pyharp-dump xsection --species CO --exomol-dir exomol/CO --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
 ```
 
-Only isotopologues with files there are included. Species without files keep
-HITRAN (or HITEMP) lines; use `--line-source CO:exomol,CH4:hitemp` to choose per
-species. Tables keep every transition in the band, so large line lists need a
-narrow `--wn-range` and enough disk space under `--hitran-dir`.
+`--species` and `--composition` take any molecule of HITRAN or ExoMol, for example
+`TiO`, `HCN` or `H3+`; molecules that HITRAN lacks need `--exomol-dir`.
+Only isotopologues with files there are included. The files are read once for all
+ranges, temperatures and pressures, and no line table is written, so billion-line
+lists such as H2O POKAZATEL work too. Species without files keep HITRAN (or HITEMP)
+lines; if a species has both HITEMP and ExoMol files, choose with
+`--line-source CO:exomol`.
+
+For HITRAN and HITEMP lines, `--line-engine` picks the calculator: `hapi` (the
+default), or `fast` (numpy) and `cpp` (compiled), which reproduce its results faster.
 
 Use repeated `--wn-range=min,max` values to write one NetCDF file per band.
 When you also pass `--output`, pyharp appends `_<wnmin>_<wnmax>` to the

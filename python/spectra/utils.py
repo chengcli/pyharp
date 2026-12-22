@@ -49,7 +49,7 @@ def _format_value(value: float | int | str, unit: str = "") -> str:
 
 
 def _clean_token(value: object) -> str:
-    text = str(value).strip().lower()
+    text = str(value).strip().lower().replace("+", "_p")
     pieces: list[str] = []
     previous_was_separator = False
     for char in text:

@@ -17,14 +17,18 @@ os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "spectra
 
 from .config import SpectralBandConfig, SpectroscopyConfig, parse_broadening_composition, resolve_hitran_cia_pair
 from .exomol_lines import (
+    ExomolLineList,
+    _line_list_broadening,
     find_exomol_line_lists,
     load_exomol_partition_sum,
     load_exomol_table,
     prepare_exomol_table,
 )
+from .exomol_stream import stream_cross_sections
 from .hitemp_lines import derive_hitemp_table, prepare_hitemp_table
 from .hitran_cia_utils import load_cia_dataset
-from .line_kernel import load_line_table, volume_concentration_cm3, voigt_cross_section
+from .line_kernel import load_line_table, volume_concentration_cm3, voigt_cross_section, voigt_cross_section_cpp
+from .molecules import abundance, molecular_mass
 from .utils import build_band_from_range
 
 
@@ -157,12 +161,7 @@ class HapiLineProvider:
 
     def broadening_summary(self) -> str:
         """Return a compact description of requested and effective broadening."""
-        requested = _format_diluent(self.requested_diluent)
-        effective = _format_diluent(self.diluent)
-        if not self.diluent_fallbacks:
-            return f"requested={requested} -> effective={effective}"
-        fallback_text = ", ".join(f"{name}->{target}" for name, target in sorted(self.diluent_fallbacks.items()))
-        return f"requested={requested} -> effective={effective} (fallback: {fallback_text})"
+        return _broadening_text(self.requested_diluent, self.diluent, self.diluent_fallbacks)
 
     def _validate_temperature(self, temperature_k: float) -> None:
         _validate_screened_hitemp_temperature(
@@ -217,7 +216,10 @@ class FastLineProvider:
 
     Same interface and results as :class:`HapiLineProvider`, but it reads the table
     with numpy instead of HAPI's per-line parser and evaluates all lines at once.
+    ``engine="cpp"`` evaluates them with the compiled kernel instead.
     """
+
+    engine = "fast"
 
     def __init__(
         self,
@@ -259,7 +261,11 @@ class FastLineProvider:
         _validate_screened_hitemp_temperature(
             self.table_name, self._screening_temperatures_k, temperature_k
         )
-        return voigt_cross_section(
+        if self.engine == "cpp":
+            compute, options = voigt_cross_section_cpp, {}
+        else:
+            compute, options = voigt_cross_section, {"faddeeva": self._hapi.hum1_wei}
+        return compute(
             self._lines,
             np.asarray(wavenumber_grid_cm1, dtype=np.float64),
             temperature_k=float(temperature_k),
@@ -268,11 +274,11 @@ class FastLineProvider:
             intensity_threshold=self.min_line_strength,
             wing_cm1=LINE_WING_CM1,
             partition_sum=self._partition_sum,
-            molecular_mass=self._hapi.molecularMass,
-            faddeeva=self._hapi.hum1_wei,
+            molecular_mass=molecular_mass,
             boltzmann_cgs=self._hapi.cBolts,
             speed_of_light_cgs=self._hapi.cc,
             subtract_wing_pedestal=self.table_name.lower().startswith("h2o_"),
+            **options,
         )
 
     def absorption_coefficient_cm1(
@@ -320,6 +326,32 @@ class ExomolLineProvider(FastLineProvider):
     def broadening_summary(self) -> str:
         """Return the effective broadening, naming any ``.def`` default widths in use."""
         return "; ".join([super().broadening_summary(), *self._notes])
+
+
+@dataclass(frozen=True)
+class StreamedLineProvider:
+    """Line cross section already computed for one state by :func:`stream_exomol_lines`."""
+
+    table_name: str
+    grid: np.ndarray
+    temperature_k: float
+    pressure_pa: float
+    sigma_cm2_molecule: np.ndarray
+    summary: str
+
+    def broadening_summary(self) -> str:
+        return self.summary
+
+    def cross_section_cm2_molecule(
+        self, wavenumber_grid_cm1: np.ndarray, temperature_k: float, pressure_pa: float
+    ) -> np.ndarray:
+        if (
+            not np.array_equal(wavenumber_grid_cm1, self.grid)
+            or not np.isclose(temperature_k, self.temperature_k, rtol=1e-12)
+            or not np.isclose(pressure_pa, self.pressure_pa, rtol=1e-12)
+        ):
+            raise ValueError(f"{self.table_name} was streamed for another grid, temperature or pressure.")
+        return self.sigma_cm2_molecule
 
 
 def _available_broadener_keys_from_header(cache_dir: Path, table_name: str) -> tuple[str, ...]:
@@ -462,6 +494,13 @@ def _resolve_effective_diluent(
     return ({name: value / total for name, value in effective.items()}, fallbacks)
 
 
+def _broadening_text(requested: dict[str, float], effective: dict[str, float], fallbacks: dict[str, str]) -> str:
+    text = f"requested={_format_diluent(requested)} -> effective={_format_diluent(effective)}"
+    if not fallbacks:
+        return text
+    return text + f" (fallback: {', '.join(f'{name}->{target}' for name, target in sorted(fallbacks.items()))})"
+
+
 def _format_diluent(diluent: dict[str, float]) -> str:
     return ",".join(f"{name}:{value:.3f}" for name, value in sorted(diluent.items()))
 
@@ -493,7 +532,7 @@ def download_hitran_lines(config: SpectroscopyConfig, band: SpectralBandConfig) 
     header_path = config.hitran_cache_dir / f"{table_name}.header"
     request_metadata = _hitran_request_metadata(config, bounds_min, bounds_max)
     request_matches = _cache_matches_hitran_request(header_path, request_metadata)
-    if config.line_engine == "fast" and not config.refresh_hitran and data_path.exists() and header_path.exists():
+    if config.line_engine != "hapi" and not config.refresh_hitran and data_path.exists() and header_path.exists():
         # HAPI's db_begin parses every table in the cache folder, which dominates a fast run;
         # validate the cached table with numpy instead.
         try:
@@ -580,7 +619,7 @@ def load_hitemp_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
         partition_sum=hapi.partitionSum,
         refresh=config.refresh_hitran,
     )
-    if config.line_engine == "fast":
+    if config.line_engine != "hapi":
         # Build the .npy cache here, so parallel workers only memory-map it.
         load_line_table(parent_dir, parent_name)
         table_name, table_dir = parent_name, parent_dir
@@ -610,6 +649,88 @@ def load_hitemp_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
     )
 
 
+def _wanted_exomol_line_lists(config: SpectroscopyConfig) -> list[ExomolLineList]:
+    name = config.hitran_species.name
+    # Isotopologues with unstable nuclides have no natural abundance.
+    result = [
+        item
+        for item in find_exomol_line_lists(config.exomol_dir, name)
+        if (config.isotopologue_ids is None or item.local_iso_id in config.isotopologue_ids)
+        and abundance(config.molecule_id, item.local_iso_id) > 0.0
+    ]
+    if not result:
+        raise ValueError(f"{config.exomol_dir} has no line list of a naturally occurring or selected {name} isotopologue.")
+    return result
+
+
+def stream_exomol_lines(
+    config: SpectroscopyConfig,
+    bands: list[SpectralBandConfig],
+    states: list[tuple[float, float]],
+    *,
+    workers: int | None = None,
+) -> list[list[StreamedLineProvider]]:
+    """Compute ExoMol lines for every band and (K, Pa) state in one pass, without a line table.
+
+    Returns one provider per state for each band. ``workers`` defaults to 4 threads,
+    or fewer if their copies of the output would exceed 8 GB.
+    """
+    hapi = _import_hapi()
+    name = config.hitran_species.name
+    line_lists = _wanted_exomol_line_lists(config)
+    widths = [_line_list_broadening(item) for item in line_lists]
+    requested = config.resolved_line_diluent()
+    diluent, fallbacks = _resolve_effective_diluent(
+        hapi, table_name=name, cache_dir=None, requested_diluent=requested,
+        available=tuple(set.intersection(*(set(table) for table, _ in widths))),
+    )
+    notes = dict.fromkeys(note for _, items in widths for note in items if note.partition(":")[0] in diluent)
+    summary = "; ".join([_broadening_text(requested, diluent, fallbacks), *notes])
+
+    grids = [band.grid() for band in bands]
+    grid = np.unique(np.concatenate(grids))
+
+    if workers is None:
+        workers = max(1, min(4, int(8.0e9 // (8 * grid.size * len(states)))))
+
+    def progress(done: int, total: int) -> None:
+        if done * 10 // total > (done - 1) * 10 // total:
+            print(f"{name} lines: read {done} of {total} ExoMol transition files", flush=True)
+
+    result = stream_cross_sections(
+        line_lists,
+        grid,
+        [(temperature_k, pressure_pa / 101_325.0) for temperature_k, pressure_pa in states],
+        molecule_id=config.molecule_id,
+        diluent=diluent,
+        abundance=abundance,
+        molecular_mass=molecular_mass,
+        boltzmann_cgs=hapi.cBolts,
+        speed_of_light_cgs=hapi.cc,
+        wing_cm1=LINE_WING_CM1,
+        intensity_threshold=config.min_line_strength,
+        subtract_wing_pedestal=name == "H2O",
+        workers=workers,
+        progress=progress,
+    )
+    if result.transitions_used == 0:
+        raise RuntimeError(f"No ExoMol lines for {name} near the requested wavenumbers in {config.exomol_dir}.")
+    return [
+        [
+            StreamedLineProvider(
+                table_name=config.resolved_line_table_name(_line_source_band(band)),
+                grid=band_grid,
+                temperature_k=temperature_k,
+                pressure_pa=pressure_pa,
+                sigma_cm2_molecule=sigma[np.searchsorted(grid, band_grid)],
+                summary=summary,
+            )
+            for (temperature_k, pressure_pa), sigma in zip(states, result.cross_section)
+        ]
+        for band, band_grid in zip(bands, grids)
+    ]
+
+
 def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> LineDatabase:
     """Build (or reuse) the table of local ExoMol transitions over the band plus line wings."""
     config.ensure_directories()
@@ -617,10 +738,7 @@ def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
     line_band = _line_source_band(band)
     table_name = config.resolved_line_table_name(line_band)
     table_dir = config.hitran_cache_dir / "exomol" / table_name
-    wanted = config.resolved_isotopologue_ids()
-    line_lists = [
-        item for item in find_exomol_line_lists(config.exomol_dir, config.hitran_species.name) if item.local_iso_id in wanted
-    ]
+    line_lists = _wanted_exomol_line_lists(config)
     metadata = prepare_exomol_table(
         line_lists=line_lists,
         table_dir=table_dir,
@@ -628,7 +746,7 @@ def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
         molecule_id=config.molecule_id,
         wavenumber_min_cm1=line_band.wavenumber_min_cm1,
         wavenumber_max_cm1=line_band.wavenumber_max_cm1,
-        abundance=hapi.abundance,
+        abundance=abundance,
         refresh=config.refresh_hitran,
     )
     if metadata["number_of_rows"] == 0:
@@ -654,7 +772,7 @@ def load_hitran_line_list(
     line_db = line_db or download_hitran_lines(config, band)
     if config.line_source == "exomol":
         data, _ = load_exomol_table(line_db.cache_dir, line_db.table_name)
-    elif config.line_engine == "fast":
+    elif config.line_engine != "hapi":
         data = load_line_table(line_db.cache_dir, line_db.table_name)
     else:
         hapi = _import_hapi()
@@ -686,14 +804,17 @@ def build_line_provider(
     if config.line_source == "exomol":
         provider = ExomolLineProvider
     else:
-        provider = FastLineProvider if config.line_engine == "fast" else HapiLineProvider
-    return provider(
+        provider = FastLineProvider if config.line_engine != "hapi" else HapiLineProvider
+    result = provider(
         line_db.table_name,
         cache_dir=line_db.cache_dir,
         diluent=config.resolved_line_diluent(),
         min_line_strength=config.min_line_strength,
         available_broadener_keys=line_db.available_broadener_keys,
     )
+    if config.line_engine != "hapi":
+        result.engine = config.line_engine
+    return result
 
 
 def _build_band_and_config(args: argparse.Namespace) -> tuple[SpectralBandConfig, SpectroscopyConfig]:

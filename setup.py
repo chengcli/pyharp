@@ -4,7 +4,7 @@ import glob
 import torch
 import platform
 from pathlib import Path
-from setuptools import setup
+from setuptools import Extension, setup
 from torch.utils import cpp_extension
 import sysconfig
 from importlib.metadata import version
@@ -93,10 +93,19 @@ ext_module = cpp_extension.CppExtension(
     extra_link_args=extra_link_args,
     )
 
+# Plain pybind11 module: it does not link torch or libharp.
+line_kernel_module = Extension(
+    name='pyharp.spectra._line_kernel',
+    sources=['python/spectra/csrc/line_kernel.cpp'],
+    include_dirs=cpp_extension.include_paths(),
+    language='c++',
+    extra_compile_args=['-std=c++17', '-O3', '-fno-math-errno'],
+    )
+
 setup(
     package_dir={"pyharp": "python"},
     install_requires=["hitran-api", "matplotlib", "netCDF4", "numpy", "pandas", f"pydisort=={pydisort_version}", "scipy",
                       "xarray"],
-    ext_modules=[ext_module],
+    ext_modules=[ext_module, line_kernel_module],
     cmdclass={"build_ext": cpp_extension.BuildExtension},
 )

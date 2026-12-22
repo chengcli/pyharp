@@ -70,6 +70,17 @@ def compute_mt_ckd_h2o_continuum_cross_section(
     return float(h2o_vmr) * sigma_self + float(foreign_vmr) * sigma_foreign
 
 
+def require_mt_ckd_h2o_data(data_path: Path | None = None) -> Path:
+    """Return the path of the MT_CKD coefficient file, or raise if it is missing."""
+    resolved_path = default_mt_ckd_h2o_data_path() if data_path is None else Path(data_path)
+    if not resolved_path.exists():
+        raise FileNotFoundError(
+            f"MT_CKD_H2O coefficient file not found at {resolved_path}. "
+            "Fetch the MT_CKD_H2O repository into external/MT_CKD_H2O first."
+        )
+    return resolved_path
+
+
 def compute_mt_ckd_h2o_continuum_components(
     *,
     wavenumber_grid_cm1: np.ndarray,
@@ -78,12 +89,7 @@ def compute_mt_ckd_h2o_continuum_components(
     data_path: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return unit-VMR MT_CKD self and foreign cross sections in cm^2/molecule."""
-    resolved_path = default_mt_ckd_h2o_data_path() if data_path is None else Path(data_path)
-    if not resolved_path.exists():
-        raise FileNotFoundError(
-            f"MT_CKD_H2O coefficient file not found at {resolved_path}. "
-            "Fetch the MT_CKD_H2O repository into external/MT_CKD_H2O first."
-        )
+    resolved_path = require_mt_ckd_h2o_data(data_path)
 
     target_grid = np.asarray(wavenumber_grid_cm1, dtype=np.float64)
     pressure_mbar = float(pressure_pa) / 100.0

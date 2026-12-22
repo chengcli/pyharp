@@ -17,9 +17,13 @@ from pyharp.spectra.hitran_molecule_utils import (
     download_hitran_lines,
     load_hitran_line_list,
 )
-from pyharp.spectra.line_kernel import load_line_table, voigt_cross_section
+from pyharp.spectra.line_kernel import load_line_table, voigt_cross_section, voigt_cross_section_cpp
 
 hapi = pytest.importorskip("hapi")
+
+
+class CppLineProvider(FastLineProvider):
+    engine = "cpp"
 
 
 def par_line(molec, iso, nu, sw, elower, gamma_air=0.07, gamma_self=0.3, n_air=0.7, delta_air=-0.002):
@@ -49,33 +53,35 @@ LINES_CO2 = [
 ]
 
 
-def cross_sections(tmp_path, table_name, lines, grid, temperature_k, pressure_pa, diluent):
+def cross_sections(tmp_path, table_name, lines, grid, temperature_k, pressure_pa, diluent, provider=FastLineProvider):
     table_dir = tmp_path / table_name
     write_table(table_dir, table_name, lines)
     kwargs = dict(cache_dir=table_dir, diluent=diluent, available_broadener_keys=("air", "self"))
     with contextlib.redirect_stdout(io.StringIO()):
         ref = HapiLineProvider(table_name, **kwargs).cross_section_cm2_molecule(grid, temperature_k, pressure_pa)
-    got = FastLineProvider(table_name, **kwargs).cross_section_cm2_molecule(grid, temperature_k, pressure_pa)
+    got = provider(table_name, **kwargs).cross_section_cm2_molecule(grid, temperature_k, pressure_pa)
     return ref, got
 
 
+@pytest.mark.parametrize("provider", [FastLineProvider, CppLineProvider])
 @pytest.mark.parametrize(
     "temperature_k, pressure_pa, diluent",
     [(296.0, 1.0e5, {"air": 1.0}), (1200.0, 2.0e7, {"air": 0.7, "self": 0.3}), (150.0, 1.0, {"self": 1.0})],
 )
-def test_fast_engine_matches_hapi_voigt(tmp_path, temperature_k, pressure_pa, diluent):
+def test_engines_match_hapi_voigt(tmp_path, temperature_k, pressure_pa, diluent, provider):
     # 694.9 and 635.0 put grid points exactly at nu +/- 25 cm^-1 of the 660/669.9 lines.
     grid = np.concatenate([np.arange(630.0, 700.0, 0.05), [635.0, 694.9]])
     grid.sort()
-    ref, got = cross_sections(tmp_path, "co2_lines_630_700", LINES_CO2, grid, temperature_k, pressure_pa, diluent)
+    ref, got = cross_sections(tmp_path, "co2_lines_630_700", LINES_CO2, grid, temperature_k, pressure_pa, diluent, provider)
     assert ref.max() > 0.0
     np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-12 * ref.max())
 
 
-def test_fast_engine_matches_hapi_h2o_pedestal(tmp_path):
+@pytest.mark.parametrize("provider", [FastLineProvider, CppLineProvider])
+def test_engines_match_hapi_h2o_pedestal(tmp_path, provider):
     lines = [par_line(1, "1", 1000.0, 1e-20, 200.0), par_line(1, "2", 1003.0, 3e-21, 50.0, delta_air=0.01)]
     grid = np.arange(970.0, 1035.0, 0.1)
-    ref, got = cross_sections(tmp_path, "h2o_lines_970_1035", lines, grid, 500.0, 1.0e6, {"air": 0.8, "self": 0.2})
+    ref, got = cross_sections(tmp_path, "h2o_lines_970_1035", lines, grid, 500.0, 1.0e6, {"air": 0.8, "self": 0.2}, provider)
     assert (ref == 0.0).any() and ref.max() > 0.0  # the pedestal clips the far wings to zero
     np.testing.assert_allclose(got, ref, rtol=1e-10, atol=1e-12 * ref.max())
 
@@ -103,7 +109,7 @@ def test_h2o_pedestal_matches_scipy_at_shifted_wing(tmp_path, delta_air, pressur
     expected = np.where((grid > nu - wing) & (grid <= nu + wing), np.maximum(raw - pedestal, 0.0), 0.0)
 
     kwargs = dict(cache_dir=table_dir, diluent={"air": 1.0}, available_broadener_keys=("air", "self"))
-    for provider_type in (HapiLineProvider, FastLineProvider):
+    for provider_type in (HapiLineProvider, FastLineProvider, CppLineProvider):
         with contextlib.redirect_stdout(io.StringIO()):
             actual = provider_type(table_name, **kwargs).cross_section_cm2_molecule(
                 grid, temperature, pressure_atm * 101325.0
@@ -152,6 +158,61 @@ def test_blocking_does_not_change_the_result(tmp_path, subtract_wing_pedestal):
     # 7 pairs is smaller than any single line's window, so every block holds one line.
     for max_pairs in (7, 1000, 1500):
         np.testing.assert_allclose(compute(max_pairs), whole, rtol=1e-12, atol=1e-14 * whole.max())
+
+
+def kernel_options(**changes):
+    options = dict(
+        temperature_k=800.0,
+        pressure_atm=1.0,
+        diluent={"air": 1.0},
+        intensity_threshold=1e-27,
+        wing_cm1=25.0,
+        partition_sum=hapi.PYTIPS,
+        molecular_mass=hapi.molecularMass,
+        boltzmann_cgs=hapi.cBolts,
+        speed_of_light_cgs=hapi.cc,
+    )
+    return {**options, **changes}
+
+
+@pytest.mark.parametrize("subtract_wing_pedestal", [False, True])
+@pytest.mark.parametrize("pressure_atm", [1e-6, 0.1, 300.0])
+@pytest.mark.parametrize("grid_kind", ["regular", "irregular", "sparse", "one point"])
+def test_cpp_kernel_matches_fast_on_any_grid(tmp_path, grid_kind, pressure_atm, subtract_wing_pedestal):
+    rng = np.random.default_rng(1)
+    centers = np.sort(rng.uniform(600.0, 740.0, 300))
+    write_table(
+        tmp_path / "tab",
+        "tab",
+        [
+            par_line(2, str(1 + i % 3), nu, 10.0 ** rng.uniform(-28, -19), rng.uniform(0, 4000), delta_air=rng.uniform(-9e-3, 9e-3))
+            for i, nu in enumerate(centers)
+        ],
+    )
+    lines = load_line_table(tmp_path / "tab", "tab")
+    grid = {
+        "regular": np.arange(630.0, 700.0, 0.01),
+        "irregular": np.sort(np.concatenate([rng.uniform(630.0, 700.0, 500), lines["nu"], lines["nu"] + 25.0])),
+        "sparse": np.arange(600.0, 750.0, 50.0),
+        "one point": np.array([667.0]),
+    }[grid_kind]
+    options = kernel_options(pressure_atm=pressure_atm, subtract_wing_pedestal=subtract_wing_pedestal)
+    ref = voigt_cross_section(lines, grid, faddeeva=hapi.hum1_wei, **options)
+    got = voigt_cross_section_cpp(lines, grid, **options)
+    assert ref.max() > 0.0
+    np.testing.assert_allclose(got, ref, rtol=1e-9, atol=1e-13 * ref.max())
+
+
+def test_cpp_kernel_handles_empty_input_and_rejects_unsorted_grids(tmp_path):
+    write_table(tmp_path / "tab", "tab", LINES_CO2)
+    lines = load_line_table(tmp_path / "tab", "tab")
+    assert voigt_cross_section_cpp(lines[:0], np.array([660.0]), **kernel_options()).tolist() == [0.0]
+    assert voigt_cross_section_cpp(lines, np.array([]), **kernel_options()).size == 0
+    assert voigt_cross_section_cpp(lines, np.array([10.0, 20.0]), **kernel_options()).tolist() == [0.0, 0.0]
+    with pytest.raises(ValueError, match="sorted"):
+        voigt_cross_section_cpp(lines, np.array([661.0, 660.0]), **kernel_options())
+    with pytest.raises(ValueError, match="gamma_H2"):
+        voigt_cross_section_cpp(lines, np.array([660.0]), **kernel_options(diluent={"H2": 1.0}))
 
 
 def test_load_line_table_caches_and_refreshes(tmp_path):
@@ -255,6 +316,10 @@ def test_build_line_provider_and_line_list_follow_line_engine(tmp_path):
     line_list = load_hitran_line_list(fast, band, line_db)
     np.testing.assert_allclose(line_list.wavenumber_cm1, [660.0, 667.4, 668.1, 690.0])
 
+    assert build_line_provider(fast, line_db).engine == "fast"
+    cpp = SpectroscopyConfig(output_path=tmp_path / "o.nc", hitran_cache_dir=tmp_path, line_engine="cpp")
+    assert build_line_provider(cpp, line_db).engine == "cpp"
+
     hapi_config = SpectroscopyConfig(output_path=tmp_path / "o.nc", hitran_cache_dir=tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):
         assert isinstance(build_line_provider(hapi_config, line_db), HapiLineProvider)
@@ -289,7 +354,7 @@ def test_fast_engine_reuses_cached_hitran_tables_without_hapi_db_begin(tmp_path,
     assert calls and "fetch" in calls
 
 
-@pytest.mark.parametrize("line_engine", ["hapi", "fast"])
+@pytest.mark.parametrize("line_engine", ["hapi", "fast", "cpp"])
 def test_hitran_cache_reuse_requires_exact_request_metadata(monkeypatch, tmp_path, line_engine):
     cache_dir = tmp_path / line_engine
     fetches = []

@@ -32,7 +32,7 @@ from .config import (
     supported_hitran_cia_pairs,
     supported_hitran_species_names,
 )
-from .exomol_lines import EXOMOL_ISOTOPOLOGUES, has_exomol_files
+from .exomol_lines import has_exomol_files
 from .hitemp_lines import HITEMP_FILE_PATTERN, has_hitemp_files
 from .hitran_cia_utils import load_cia_dataset
 from .hitran_molecule_plot import (
@@ -43,12 +43,15 @@ from .hitran_molecule_plot import (
     _style_shared_axis,
 )
 from .hitran_molecule_utils import (
+    StreamedLineProvider,
     build_line_provider,
     download_hitran_lines,
     load_hitran_line_list,
+    stream_exomol_lines,
 )
 from .hitran_molecule_utils import selected_pressure_bars as _selected_pressure_bars
 from .hitran_molecule_utils import selected_temperatures as _selected_temperatures
+from .molecules import EXOMOL_ISOTOPOLOGUES
 from .mt_ckd_h2o import compute_mt_ckd_h2o_continuum_components
 from .utils import build_band_from_range, default_hitran_dir, parse_wn_range, process_pool_context
 from .spectrum import AbsorptionSpectrum, number_density_cm3_from_pressure_temperature
@@ -140,6 +143,7 @@ def _build_species_config(
     hitemp_temperatures_k: tuple[float, ...] | None = None,
     line_engine: str = "hapi",
     exomol_dir: Path | None = None,
+    min_line_strength: float = 1.0e-27,
 ) -> SpectroscopyConfig:
     return SpectroscopyConfig(
         output_path=Path("output") / "unused.nc",
@@ -152,6 +156,7 @@ def _build_species_config(
         hitemp_temperatures_k=hitemp_temperatures_k,
         line_engine=line_engine,
         exomol_dir=exomol_dir,
+        min_line_strength=min_line_strength,
     )
 
 
@@ -175,7 +180,7 @@ def parse_line_sources(value: str) -> dict[str, str]:
 
 
 def add_exomol_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded ExoMol files with their original names: .states, .trans, .pf, .def and .broad. Species with a line list here use ExoMol lines, for the isotopologues present only. Needs --line-engine fast. Tables are cached under --hitran-dir/exomol.")
+    parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded ExoMol files with their original names: .states, .trans, .pf, .def and .broad. Species with a line list here use ExoMol lines, for the isotopologues present only.")
     parser.add_argument("--line-source", dest="line_sources", type=parse_line_sources, default=None, metavar="SPECIES:SOURCE,...", help="Line source per species (hitran, hitemp or exomol), for example H2O:exomol,CH4:hitemp. Needed for species with both HITEMP and ExoMol files; the rest are chosen from the files present.")
 
 
@@ -194,7 +199,10 @@ def _resolve_line_source(args: argparse.Namespace, species_name: str) -> str:
         return choice
     if all(present.values()):
         raise ValueError(f"{species.name} has both HITEMP and ExoMol files; choose one with --line-source")
-    return next((source for source, found in present.items() if found), "hitran")
+    source = next((source for source, found in present.items() if found), "hitran")
+    if source == "hitran" and not species.in_hitran:
+        raise ValueError(f"HITRAN has no {species.name} lines; give the directory of an ExoMol line list with --exomol-dir")
+    return source
 
 
 def validate_line_sources(args: argparse.Namespace, parser: argparse.ArgumentParser, species_names: Iterable[str]) -> None:
@@ -208,11 +216,10 @@ def validate_line_sources(args: argparse.Namespace, parser: argparse.ArgumentPar
         unused = sorted(set(args.line_sources or {}) - {resolve_hitran_species(name).name for name in names})
         if unused:
             raise ValueError(f"--line-source names species that are not computed: {', '.join(unused)}")
-        sources = [_resolve_line_source(args, name) for name in names]
+        for name in names:
+            _resolve_line_source(args, name)
     except ValueError as exc:
         parser.error(str(exc))
-    if "exomol" in sources and args.line_engine != "fast":
-        parser.error("ExoMol lines need --line-engine fast")
 
 
 def line_source_options(args: argparse.Namespace, species_name: str, *, temperature_k: float) -> dict[str, object]:
@@ -232,7 +239,9 @@ def line_source_options(args: argparse.Namespace, species_name: str, *, temperat
     ready = bool(getattr(args, "hitemp_tables_ready", False))
     options = {"line_engine": line_engine, "line_source": source, "refresh_hitran": refresh and not ready}
     if source == "exomol":
-        return {**options, "exomol_dir": Path(args.exomol_dir)}
+        # HAPI cannot read ExoMol lines. Many weak lines can add up, so none are dropped.
+        engine = "cpp" if line_engine == "hapi" else line_engine
+        return {**options, "line_engine": engine, "exomol_dir": Path(args.exomol_dir), "min_line_strength": 0.0}
     return {
         **options,
         "hitemp_dir": Path(args.hitemp_dir),
@@ -244,6 +253,32 @@ def uses_local_line_files(args: argparse.Namespace) -> bool:
     return getattr(args, "hitemp_dir", None) is not None or getattr(args, "exomol_dir", None) is not None
 
 
+def stream_exomol_species(
+    args: argparse.Namespace,
+    species_names: Iterable[str],
+    *,
+    broadening_composition: dict[str, float] | None,
+    wn_ranges: list[tuple[float, float]],
+    states: list[tuple[float, float]],
+) -> dict[str, list[list[StreamedLineProvider]]]:
+    """Compute the species with ExoMol lines for all (K, Pa) states at once.
+
+    Returns the providers by species, then range, then state.
+    """
+    bands = [build_band_from_range(wn_range, float(args.resolution)) for wn_range in wn_ranges]
+    providers = {}
+    for species_name in species_names:
+        options = line_source_options(args, species_name, temperature_k=states[0][0])
+        if options.get("line_source") != "exomol":
+            continue
+        config = _build_species_config(
+            species_name=species_name, band=bands[0], hitran_dir=args.hitran_dir,
+            broadening_composition=broadening_composition, **options,
+        )
+        providers[species_name] = stream_exomol_lines(config, bands, states)
+    return providers
+
+
 def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple[float, float]]) -> None:
     """Build the HITEMP and ExoMol tables once, before parallel workers reuse them."""
     if not uses_local_line_files(args):
@@ -253,7 +288,7 @@ def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple
         band = build_band_from_range(wn_range, float(args.resolution))
         for species_name, _ in line_supported_species(composition):
             options = line_source_options(args, species_name, temperature_k=args.line_temperatures_k[0])
-            if "line_source" not in options:
+            if "line_source" not in options or species_name in getattr(args, "line_providers", {}):
                 continue
             config = _build_species_config(species_name=species_name, band=band, hitran_dir=args.hitran_dir, **options)
             line_db = download_hitran_lines(config, band)
@@ -303,9 +338,17 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
             broadening_composition=broadening_composition,
             **line_source_options(args, species_name, temperature_k=temperature_k),
         )
-        line_db = download_hitran_lines(config, band)
-        line_provider = build_line_provider(config, line_db)
-        print(f"{species_name} lines: {config.line_source.upper()} ({line_db.table_name})")
+        line_provider = getattr(args, "line_providers", {}).get(species_name)
+        if line_provider is None:
+            line_db = download_hitran_lines(config, band)
+            line_provider = build_line_provider(config, line_db)
+            line_list = load_hitran_line_list(config, band, line_db)
+            table_name = line_db.table_name
+            line_wavenumber, line_strength = line_list.wavenumber_cm1, line_list.line_intensity
+        else:  # streamed lines are not kept
+            table_name = line_provider.table_name
+            line_wavenumber = line_strength = np.empty(0)
+        print(f"{species_name} lines: {config.line_source.upper()} ({table_name})")
         print(f"{species_name} broadening: {line_provider.broadening_summary()}")
         sigma_line = np.asarray(
             line_provider.cross_section_cm2_molecule(
@@ -315,15 +358,14 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
             ),
             dtype=np.float64,
         )
-        line_list = load_hitran_line_list(config, band, line_db)
         species_terms.append(
             MixtureSpeciesTerm(
                 species_name=species_name,
                 mole_fraction=mole_fraction,
-                table_name=line_db.table_name,
+                table_name=table_name,
                 sigma_line_cm2_molecule=sigma_line,
-                line_list_wavenumber_cm1=np.asarray(line_list.wavenumber_cm1, dtype=np.float64),
-                line_list_strength=np.asarray(line_list.line_intensity, dtype=np.float64),
+                line_list_wavenumber_cm1=np.asarray(line_wavenumber, dtype=np.float64),
+                line_list_strength=np.asarray(line_strength, dtype=np.float64),
             )
         )
         line_total += mole_fraction * sigma_line
@@ -332,7 +374,7 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
                 "kind": "line",
                 "species": species_name,
                 "mole_fraction": mole_fraction,
-                "table_name": line_db.table_name,
+                "table_name": table_name,
             }
         )
 
@@ -378,19 +420,14 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
     for species_name, mole_fraction in composition.items():
         if species_name not in set(supported_hitran_species_names()):
             continue
-        config = _build_species_config(
-            species_name=species_name,
-            band=band,
-            hitran_dir=args.hitran_dir,
-            refresh_hitran=bool(args.refresh_hitran),
-        )
-        cia_filename = config.hitran_species.cia_filename
+        species = resolve_hitran_species(species_name)
+        cia_filename = species.cia_filename
         if cia_filename is None or species_name == "H2O":
             continue
         cia_dataset = load_cia_dataset(
             cache_dir=args.hitran_dir,
             filename=cia_filename,
-            pair=config.cia_pair,
+            pair=species.cia_pair,
             refresh=bool(args.refresh_cia),
         )
         binary = cia_dataset.interpolate_to_grid(temperature_k, grid)
@@ -399,7 +436,7 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
         secondary_sources.append(
             MixtureSecondarySource(
                 kind="self_cia",
-                label=config.cia_pair,
+                label=species.cia_pair,
                 weight=mole_fraction ** 2,
                 source_name=str(cia_dataset.source_path),
                 sigma_cm2_molecule=sigma_secondary,
@@ -408,7 +445,7 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
         manifest_sources.append(
             {
                 "kind": "self_cia",
-                "pair": config.cia_pair,
+                "pair": species.cia_pair,
                 "weight": mole_fraction ** 2,
                 "source_name": str(cia_dataset.source_path),
             }

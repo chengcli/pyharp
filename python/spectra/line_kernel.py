@@ -12,6 +12,9 @@ line). This module evaluates the same model on numpy arrays, one block of
 * The profile is evaluated on grid points in ``(nu - wing, nu + wing]`` around the
   unshifted line center and centered at ``nu + Delta0``, with HAPI's Faddeeva
   approximation ``hum1_wei``.
+
+:func:`voigt_cross_section_cpp` evaluates the same model with the compiled extension
+``_line_kernel``, line by line and without per-pair temporaries.
 """
 
 from __future__ import annotations
@@ -201,6 +204,80 @@ def voigt_cross_section(
     return xsect
 
 
+def voigt_cross_section_cpp(
+    lines: np.ndarray,
+    wavenumber_grid_cm1: np.ndarray,
+    *,
+    temperature_k: float,
+    pressure_atm: float,
+    diluent: Mapping[str, float],
+    intensity_threshold: float,
+    wing_cm1: float,
+    partition_sum: PartitionSum,
+    molecular_mass: MolecularMass,
+    boltzmann_cgs: float,
+    speed_of_light_cgs: float,
+    subtract_wing_pedestal: bool = False,
+) -> np.ndarray:
+    """Return the same cross section as :func:`voigt_cross_section` from the C++ kernel."""
+    try:
+        from ._line_kernel import accumulate_lines
+    except ImportError as exc:
+        raise RuntimeError("line_engine='cpp' needs the compiled pyharp.spectra._line_kernel; use 'fast' instead.") from exc
+    grid = np.ascontiguousarray(wavenumber_grid_cm1, dtype=np.float64)
+    if np.any(np.diff(grid) < 0.0):
+        raise ValueError("wavenumber grid must be sorted")
+    xsect = np.zeros(grid.shape, dtype=np.float64)
+    if lines.shape[0] == 0 or grid.size == 0:
+        return xsect
+    temperature = float(temperature_k)
+    fields = lines.dtype.fields
+    for name, kind in LINE_DTYPE.fields.items():
+        if name in fields and fields[name][0] != kind[0]:
+            raise ValueError(f"line field {name} must be {kind[0]}")
+    offsets = [fields[name][1] for name in ("molec_id", "local_iso_id", "nu", "sw", "elower")]
+    broadeners = []
+    for broadener, fraction in diluent.items():
+        if f"gamma_{broadener}" not in fields:
+            raise ValueError(f"Table has no gamma_{broadener}; resolve the diluent to air/self first.")
+        exponent = f"n_{broadener}" if f"n_{broadener}" in fields else "n_air"
+        delta = fields[f"delta_{broadener}"][1] if f"delta_{broadener}" in fields else -1
+        broadeners.append((float(fraction), fields[f"gamma_{broadener}"][1], fields[exponent][1], delta))
+    isotopologues = []
+    for molec, iso in _isotopologues(lines):
+        ratio = partition_sum(molec, iso, T_REF_K) / partition_sum(molec, iso, temperature)
+        doppler = _doppler_hwhm_per_cm1(molec, iso, temperature, molecular_mass, boltzmann_cgs, speed_of_light_cgs)
+        isotopologues.append((molec * 1000 + iso, float(ratio), float(doppler)))
+    accumulate_lines(
+        lines, offsets, broadeners, isotopologues, grid, xsect,
+        temperature=temperature, pressure=float(pressure_atm), threshold=float(intensity_threshold), wing=float(wing_cm1),
+        subtract_wing_pedestal=bool(subtract_wing_pedestal), c2=C2_CM_K, t_ref=T_REF_K,
+        weideman_l=_WEIDEMAN_L, weideman_a=_WEIDEMAN_A,
+    )
+    return xsect
+
+
+def _weideman_coefficients(n: int) -> tuple[float, np.ndarray]:
+    """Return L and the coefficients, highest order first, of Weideman's (1994) expansion of w(z)."""
+    length = np.sqrt(n / np.sqrt(2.0))
+    t = length * np.tan(np.arange(-2 * n + 1, 2 * n) * np.pi / (4 * n))
+    f = np.concatenate([[0.0], np.exp(-(t**2)) * (length**2 + t**2)])
+    return float(length), (np.fft.fft(np.fft.fftshift(f)).real / (4 * n))[1 : n + 1][::-1].copy()
+
+
+# HAPI's hum1_wei uses 24 terms.
+_WEIDEMAN_L, _WEIDEMAN_A = _weideman_coefficients(24)
+
+
+def _isotopologues(lines: np.ndarray) -> list[tuple[int, int]]:
+    """Return the (molecule, isotopologue) ids present, reading the table in blocks."""
+    keys: set[int] = set()
+    for first in range(0, lines.shape[0], _INTENSITY_BLOCK):
+        block = lines[first : first + _INTENSITY_BLOCK]
+        keys.update(np.unique(block["molec_id"].astype(np.int64) * 1000 + block["local_iso_id"]).tolist())
+    return [(key // 1000, key % 1000) for key in sorted(keys)]
+
+
 def volume_concentration_cm3(pressure_atm: float, temperature_k: float, boltzmann_cgs: float) -> float:
     """Return the number density in molecules/cm^3, as HAPI's ``volumeConcentration``."""
     return (pressure_atm / 9.869233e-7) / (boltzmann_cgs * temperature_k)
@@ -222,9 +299,15 @@ def _doppler_factor(
 ) -> np.ndarray:
     factor = np.empty(lines.shape[0])
     for (molec, iso), sel in _groups(lines):
-        mass_g = molecular_mass(molec, iso) * 1.66053873e-27 * 1000.0
-        factor[sel] = np.sqrt(2.0 * boltzmann * temperature * np.log(2.0) / mass_g / speed_of_light**2)
+        factor[sel] = _doppler_hwhm_per_cm1(molec, iso, temperature, molecular_mass, boltzmann, speed_of_light)
     return factor
+
+
+def _doppler_hwhm_per_cm1(
+    molec: int, iso: int, temperature: float, molecular_mass: MolecularMass, boltzmann: float, speed_of_light: float
+) -> float:
+    mass_g = molecular_mass(molec, iso) * 1.66053873e-27 * 1000.0
+    return np.sqrt(2.0 * boltzmann * temperature * np.log(2.0) / mass_g / speed_of_light**2)
 
 
 def _pressure_parameters(

@@ -24,6 +24,7 @@ import pandas as pd
 
 from .hitemp_lines import C2_CM_K, T_REF_K
 from .line_kernel import LINE_DTYPE
+from .molecules import EXOMOL_ISOTOPOLOGUES
 
 
 SPEED_OF_LIGHT_CM_S = 2.99792458e10
@@ -31,21 +32,7 @@ BAR_PER_ATM = 1.01325
 _TRANS_CHUNK_ROWS = 2_000_000
 _TABLE_VERSION = 1
 
-# ExoMol isotopologue names in the order of HITRAN's local isotopologue ids (1, 2, ...).
-EXOMOL_ISOTOPOLOGUES: dict[str, tuple[str, ...]] = {
-    "H2O": ("1H2-16O", "1H2-18O", "1H2-17O", "1H-2H-16O"),
-    "CO2": ("12C-16O2", "13C-16O2", "16O-12C-18O", "16O-12C-17O", "16O-13C-18O", "16O-13C-17O", "12C-18O2"),
-    "O3": ("16O3",),
-    "CO": ("12C-16O", "13C-16O", "12C-18O", "12C-17O", "13C-18O", "13C-17O"),
-    "CH4": ("12C-1H4", "13C-1H4"),
-    "O2": ("16O2",),
-    "NH3": ("14N-1H3", "15N-1H3"),
-    "N2": ("14N2",),
-    "H2S": ("1H2-32S", "1H2-34S", "1H2-33S"),
-    "H2": ("1H2", "1H-2H"),
-}
-
-_STATES_PATTERN = re.compile(r"^(?P<iso>[^_]+)__(?P<dataset>.+)\.states(?:\.bz2)?$")
+_STATES_PATTERN = re.compile(r"^(?P<iso>.+?)__(?P<dataset>.+)\.states(?:\.bz2)?$")
 _TRANS_RANGE_PATTERN = re.compile(r"__(?P<lo>\d+)-(?P<hi>\d+)$")
 
 
@@ -73,15 +60,15 @@ def _strip_bz2(name: str) -> str:
 
 
 def find_exomol_line_lists(exomol_dir: Path, species_name: str) -> tuple[ExomolLineList, ...]:
-    """Return the species' line lists under ``exomol_dir``, one per isotopologue, by HITRAN id."""
-    names = EXOMOL_ISOTOPOLOGUES.get(species_name.upper(), ())
+    """Return the species' line lists under ``exomol_dir``, one per isotopologue, by isotopologue id."""
+    names = EXOMOL_ISOTOPOLOGUES.get(species_name, {})
     files = [path for path in sorted(Path(exomol_dir).rglob("*")) if path.is_file()]
     found: dict[int, ExomolLineList] = {}
     for path in files:
         match = _STATES_PATTERN.match(path.name)
         if match is None or match["iso"] not in names:
             continue
-        iso_id = names.index(match["iso"]) + 1
+        iso_id = names[match["iso"]]
         if iso_id in found:
             raise ValueError(
                 f"Several ExoMol line lists for {match['iso']} under {exomol_dir}: "
