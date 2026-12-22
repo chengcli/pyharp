@@ -201,7 +201,8 @@ other pair of the HITRAN CIA main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, 
 `--composition` adds the CIA of every one of these pairs whose two species are in the
 mixture, always with equilibrium H2 for `H2-CH4`. Outside the temperatures of a file the
 nearest one is used, with a warning. Some files cover little: `CO2-He` and `N2-He` only
-300 K, `CO2-H2O` 296 K, `O2-CO2` 293 and 296 K, `H2-H` 1000-2500 K, `He-H` 1500-10000 K.
+300 K, `CO2-H2O` 296 K, `O2-CO2` 293 and 296 K, `H2-H` 1000-2500 K, `He-H` 1500-10000 K. In some files, single bands
+cover fewer temperatures than the file; the warning gives the wavenumbers concerned.
 
 `pyharp.spectra` does not provide a fixed reference-column radiative-transfer
 experiment. Use the core Pyharp radiative-transfer APIs for column RT
