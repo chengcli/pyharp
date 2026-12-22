@@ -93,21 +93,22 @@ pyharp-dump xsection --pair H2-H2 --cia-model xiz --h2-state eq --temperature-k 
 pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
-To use ExoMol lines, download a line list's `.states`, `.trans`, `.pf` and `.def`
-files and the isotopologue's `.broad` files, keep their original names, and pass
-the directory:
+To use ExoMol lines, pass a directory for the files:
 
 ```bash
 pyharp-dump xsection --species CO --exomol-dir exomol/CO --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
 ```
 
 `--species` and `--composition` take any molecule of HITRAN or ExoMol, for example
-`TiO`, `HCN` or `H3+`; molecules that HITRAN lacks need `--exomol-dir`.
-Only isotopologues with files there are included. The files are read once for all
+`TiO`, `HCN` or `H3+`; molecules that HITRAN lacks always use ExoMol lines.
+Files missing from the directory are downloaded: the line list ExoMol recommends, for
+isotopologues above 5% abundance and the requested wavenumbers only. Above 1 GB the
+command asks first. You can also put files there yourself, with their original names;
+then only the isotopologues present are included. The files are read once for all
 ranges, temperatures and pressures, and no line table is written, so billion-line
-lists such as H2O POKAZATEL work too. Species without files keep HITRAN (or HITEMP)
-lines; if a species has both HITEMP and ExoMol files, choose with
-`--line-source CO:exomol`.
+lists such as H2O POKAZATEL work too. In a `--composition`, species without files keep
+HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
+option if a species has both HITEMP and ExoMol files.
 
 For HITRAN and HITEMP lines, `--line-engine` picks the calculator: `hapi` (the
 default), or `fast` (numpy) and `cpp` (compiled), which reproduce its results faster.

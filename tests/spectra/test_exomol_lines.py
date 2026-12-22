@@ -16,6 +16,7 @@ from pyharp.spectra.config import (
 )
 from pyharp.spectra.dump_cli import build_parser, main
 from pyharp.spectra.exomol_lines import (
+    _line_list_broadening,
     find_exomol_line_lists,
     has_exomol_files,
     load_exomol_table,
@@ -119,7 +120,7 @@ def test_natural_abundance_counts_equivalent_arrangements():
 @pytest.mark.parametrize(
     ("species", "iso", "variable"), [("TiO", "48Ti-16O", "sigma_line_tio"), ("H3O+", "1H3-16O_p", "sigma_line_h3o_p")]
 )
-def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, capsys, species, iso, variable):
+def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, species, iso, variable):
     write_line_list(tmp_path / "db", iso=iso)
     grid = ["--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
     db = ["--exomol-dir", str(tmp_path / "db")]
@@ -134,10 +135,6 @@ def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, capsy
     np.testing.assert_allclose(mixed[variable], alone[variable], rtol=1e-12)
     molecule = resolve_hitran_species(species).molecule_id
     assert abundance(molecule, EXOMOL_ISOTOPOLOGUES[species][iso]) == natural_abundance(iso)
-    monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", "--species", species, *grid])
-    with pytest.raises(SystemExit):
-        main()
-    assert f"HITRAN has no {species} lines" in capsys.readouterr().err
 
 
 def test_isotopologues_without_natural_abundance_are_left_out(tmp_path):
@@ -259,6 +256,18 @@ def test_missing_default_broadening_is_an_error(tmp_path):
         prepared(tmp_path, tmp_path / "db")
 
 
+def test_definition_without_default_broadening(tmp_path):
+    none = "None # Default value of Lorentzian half-width\nNone # Default value of temperature exponent\n"
+    db = write_line_list(tmp_path / "db", definition=none)
+    widths, notes = _line_list_broadening(find_exomol_line_lists(db, "CO")[0])
+    assert widths["air"].evaluate(np.zeros(1), np.ones(1)) == (0.07, 0.5) == widths["self"].evaluate(np.zeros(1), np.ones(1))
+    assert len(notes) == 2 and all("generic" in note for note in notes)
+    (db / "12C-16O__air.broad").write_text("a0 0.0600 0.700 0\n")
+    widths, notes = _line_list_broadening(find_exomol_line_lists(db, "CO")[0])
+    assert widths["self"].evaluate(np.zeros(1), np.ones(1)) == (0.06, 0.7)
+    assert notes == ["self: air widths, as ExoMol gives no self or default ones"]
+
+
 def test_ambiguous_pairs_fall_back_to_lower_j(tmp_path):
     path = tmp_path / "x.broad"
     path.write_text("a0 0.05 0.5 0\na0 0.04 0.4 1\na1 0.06 0.6 0 1\na1 0.07 0.6 0 1\n")
@@ -309,12 +318,10 @@ def test_parse_line_sources_rejects_bad_values(value):
     ("extra", "message"),
     [
         (["--line-source", "CO2:exomol"], "not computed"),
-        (["--exomol-dir", "EMPTY"], "contains no ExoMol line list"),
     ],
 )
 def test_dump_cli_rejects_unusable_options(tmp_path, monkeypatch, capsys, extra, message):
     write_line_list(tmp_path / "db")
-    (tmp_path / "EMPTY").mkdir()
     monkeypatch.chdir(tmp_path)
     argv = ["pyharp-dump", "xsection", "--species", "CO", "--exomol-dir", "db", "--wn-range=2100,2200", *extra]
     monkeypatch.setattr("sys.argv", argv)

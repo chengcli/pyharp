@@ -192,12 +192,12 @@ def _state_inputs(
 def _width_table(
     widths: Mapping[str, Broadening], diluent: Mapping[str, float], two_j_max: int, temperatures: np.ndarray
 ) -> np.ndarray:
-    """Return half widths per atm of the gas mixture, indexed by [2 J_lower, J_upper - J_lower + 1, temperature]."""
+    """Return half widths per atm of the gas mixture, indexed by [2 J_lower, J_upper - J_lower + 2, temperature]."""
     missing = [key for key in diluent if key not in widths]
     if missing:
         raise ValueError(f"No ExoMol broadening for {', '.join(missing)}; available: {', '.join(sorted(widths))}.")
-    j_lower = np.repeat(np.arange(two_j_max + 1)[:, None] / 2.0, 3, axis=1)
-    j_upper = j_lower + np.array([-1.0, 0.0, 1.0])
+    j_lower = np.repeat(np.arange(two_j_max + 1)[:, None] / 2.0, 5, axis=1)
+    j_upper = j_lower + np.array([-2.0, -1.0, 0.0, 1.0, 2.0])  # quadrupole lines change J by 2
     result = np.zeros((*j_lower.shape, temperatures.size))
     for key, fraction in diluent.items():
         gamma, n = widths[key].evaluate(j_lower, j_upper)

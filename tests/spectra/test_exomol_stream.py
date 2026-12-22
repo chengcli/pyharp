@@ -35,14 +35,14 @@ def write_line_list(directory, isotopologue="12C-16O", seed=0):
         "0.500 # Default value of temperature exponent for all lines\n"
     )
     (directory / f"{isotopologue}__H2.broad").write_text(
-        "".join(f"a0 {0.08 - 0.001 * k:.4f} {0.6 - 0.01 * k:.3f} {k}\n" for k in range(20)) + "a1 0.0900 0.700 3 4\n"
+        "".join(f"a0 {0.08 - 0.001 * k:.4f} {0.6 - 0.01 * k:.3f} {k}\n" for k in range(20)) + "a1 0.0900 0.700 3 4\na1 0.0950 0.800 5 7\n"
     )
     (directory / f"{isotopologue}__He.broad").write_text("".join(f"m0 0.0{40 + k} 0.5 {k}\n" for k in range(-9, 10)))
     chunks = {(0, 200): [], (200, 400): []}
     for up in range(60):
         for low in range(60):
             nu = energy[up] - energy[low]
-            if abs(j[up] - j[low]) <= 1 and 0.0 < nu < 400.0:
+            if abs(j[up] - j[low]) <= 2 and 0.0 < nu < 400.0:
                 chunks[(0, 200) if nu < 200.0 else (200, 400)].append(f"{up + 1:12d} {low + 1:12d} {10 ** rng.uniform(-5, 1):10.4E}\n")
     for (lo, hi), lines in chunks.items():
         assert lines

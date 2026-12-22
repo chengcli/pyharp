@@ -31,6 +31,8 @@ SPEED_OF_LIGHT_CM_S = 2.99792458e10
 BAR_PER_ATM = 1.01325
 _TRANS_CHUNK_ROWS = 2_000_000
 _TABLE_VERSION = 1
+# The value ExoMol gives most molecules without measured widths, for .def files that say None.
+_GENERIC_BROADENING = {"gamma": 0.07, "n": 0.5}
 
 _STATES_PATTERN = re.compile(r"^(?P<iso>.+?)__(?P<dataset>.+)\.states(?:\.bz2)?$")
 _TRANS_RANGE_PATTERN = re.compile(r"__(?P<lo>\d+)-(?P<hi>\d+)$")
@@ -45,7 +47,7 @@ class ExomolLineList:
     dataset: str
     states: Path
     partition: Path
-    # (path, lowest, highest wavenumber); an unsplit list covers (0, inf).
+    # (path, lowest, highest wavenumber); files not split by wavenumber cover (0, inf).
     transitions: tuple[tuple[Path, float, float], ...]
     definition: Path | None = None
     broadening: Mapping[str, Path] = field(default_factory=dict)
@@ -116,9 +118,11 @@ def _collect_line_list(
             transitions.append((path, 0.0, float("inf")))
         elif name.startswith(stem) and (chunk := _TRANS_RANGE_PATTERN.fullmatch(name[len(stem) :])):
             transitions.append((path, float(chunk["lo"]), float(chunk["hi"])))
+        elif name.startswith(f"{stem}__"):  # a band system or transition type, such as __B-X or __E2
+            transitions.append((path, 0.0, float("inf")))
     transitions.sort(key=lambda item: item[1:])
-    ranges = [item[1:] for item in transitions]
-    if len(set(ranges)) != len(ranges) or (len(ranges) > 1 and (0.0, float("inf")) in ranges):
+    names = [_strip_bz2(item[0].name) for item in transitions]
+    if len(set(names)) != len(names) or (f"{stem}.trans" in names and any(item[2] < float("inf") for item in transitions)):
         raise ValueError(f"Duplicate ExoMol transition files for {stem}: {[str(item[0]) for item in transitions]}.")
     partition = single(".pf")
     if partition is None or not transitions:
@@ -147,7 +151,7 @@ def read_definition(path: Path) -> dict[str, float]:
     for line in Path(path).read_text().splitlines():
         value, _, comment = line.partition("#")
         for prefix, key in prefixes.items():
-            if comment.strip().startswith(prefix):
+            if comment.strip().startswith(prefix) and value.strip() != "None":
                 result[key] = float(value)
     return result
 
@@ -251,18 +255,25 @@ def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], 
     """Return widths for every broadener, with ``air`` and ``self`` always present, and notes on defaults."""
     result = {key: read_broadening(path) for key, path in item.broadening.items()}
     notes = []
-    for key in ("air", "self"):
+    for key, other in (("air", "self"), ("self", "air")):
         if key in result:
             continue
         defaults = {} if item.definition is None else read_definition(item.definition)
-        if "gamma" not in defaults or "n" not in defaults:
+        source = ".def default"
+        if item.definition is not None and not {"gamma", "n"} <= set(defaults):
+            if other in item.broadening:
+                result[key] = result[other]
+                notes.append(f"{key}: {other} widths, as ExoMol gives no {key} or default ones")
+                continue
+            defaults, source = _GENERIC_BROADENING, "generic value, as ExoMol gives none,"
+        if not defaults:
             raise ValueError(
                 f"{item.isotopologue} has no {key} .broad file, and no .def file supplies its default broadening."
             )
         result[key] = Broadening(
             np.zeros(1), np.array([defaults["gamma"]]), np.array([defaults["n"]]), np.empty((0, 4))
         )
-        notes.append(f"{key}: .def default gamma={defaults['gamma']:g} cm^-1/bar, n={defaults['n']:g}")
+        notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/bar, n={defaults['n']:g}")
     return result, notes
 
 

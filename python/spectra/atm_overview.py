@@ -32,6 +32,7 @@ from .config import (
     supported_hitran_cia_pairs,
     supported_hitran_species_names,
 )
+from .exomol_download import download_missing_exomol_files
 from .exomol_lines import has_exomol_files
 from .hitemp_lines import HITEMP_FILE_PATTERN, has_hitemp_files
 from .hitran_cia_utils import load_cia_dataset
@@ -180,7 +181,7 @@ def parse_line_sources(value: str) -> dict[str, str]:
 
 
 def add_exomol_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded ExoMol files with their original names: .states, .trans, .pf, .def and .broad. Species with a line list here use ExoMol lines, for the isotopologues present only.")
+    parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of ExoMol files with their original names. Species with a line list here use ExoMol lines, for the isotopologues present only. Files needed and missing are downloaded here, after confirmation above 1 GB. Default for downloads: --hitran-dir/exomol_lists.")
     parser.add_argument("--line-source", dest="line_sources", type=parse_line_sources, default=None, metavar="SPECIES:SOURCE,...", help="Line source per species (hitran, hitemp or exomol), for example H2O:exomol,CH4:hitemp. Needed for species with both HITEMP and ExoMol files; the rest are chosen from the files present.")
 
 
@@ -194,31 +195,53 @@ def _resolve_line_source(args: argparse.Namespace, species_name: str) -> str:
     }
     choice = (getattr(args, "line_sources", None) or {}).get(species.name)
     if choice is not None:
-        if not present.get(choice, True):
-            raise ValueError(f"--line-source {species.name}:{choice} has no files; check --{choice}-dir")
+        if choice == "hitemp" and not present["hitemp"]:
+            raise ValueError(f"--line-source {species.name}:hitemp has no files; check --hitemp-dir")
+        if choice == "exomol" and species.name not in EXOMOL_ISOTOPOLOGUES:
+            raise ValueError(f"ExoMol has no {species.name} lines")
+        if choice == "hitran" and not species.in_hitran:
+            raise ValueError(f"HITRAN has no {species.name} lines")
         return choice
     if all(present.values()):
         raise ValueError(f"{species.name} has both HITEMP and ExoMol files; choose one with --line-source")
-    source = next((source for source, found in present.items() if found), "hitran")
-    if source == "hitran" and not species.in_hitran:
-        raise ValueError(f"HITRAN has no {species.name} lines; give the directory of an ExoMol line list with --exomol-dir")
-    return source
+    return next((source for source, found in present.items() if found), "hitran" if species.in_hitran else "exomol")
 
 
 def validate_line_sources(args: argparse.Namespace, parser: argparse.ArgumentParser, species_names: Iterable[str]) -> None:
-    """Report unusable ExoMol options before any work starts."""
+    """Settle the line source of every species in ``args.line_sources`` before any work starts."""
     exomol_dir = args.exomol_dir
-    # Species fall back to HITRAN when they have no ExoMol files, so a wrong path would do so silently.
-    if exomol_dir is not None and not any(has_exomol_files(exomol_dir, name) for name in EXOMOL_ISOTOPOLOGUES):
-        parser.error(f"--exomol-dir {exomol_dir} contains no ExoMol line list")
     names = tuple(species_names)
     try:
         unused = sorted(set(args.line_sources or {}) - {resolve_hitran_species(name).name for name in names})
         if unused:
             raise ValueError(f"--line-source names species that are not computed: {', '.join(unused)}")
-        for name in names:
-            _resolve_line_source(args, name)
+        sources = {resolve_hitran_species(name).name: _resolve_line_source(args, name) for name in names}
     except ValueError as exc:
+        parser.error(str(exc))
+    if exomol_dir is not None and "exomol" not in sources.values():
+        # With one species, --exomol-dir can only be meant for it.
+        only = next(iter(sources)) if len(sources) == 1 else None
+        if only in EXOMOL_ISOTOPOLOGUES and only not in (args.line_sources or {}) and sources[only] == "hitran":
+            sources[only] = "exomol"
+        # Falling back to HITRAN here would hide a wrong path.
+        elif not any(has_exomol_files(exomol_dir, name) for name in EXOMOL_ISOTOPOLOGUES):
+            parser.error(
+                f"--exomol-dir {exomol_dir} contains no ExoMol line list; "
+                "name the species to download with --line-source, for example H2O:exomol"
+            )
+    args.line_sources = sources or None
+    if exomol_dir is None and "exomol" in sources.values():
+        args.exomol_dir = Path(args.hitran_dir) / "exomol_lists"
+
+
+def download_exomol_species(args: argparse.Namespace, parser: argparse.ArgumentParser, wn_ranges: Iterable[tuple[float, float]]) -> None:
+    """Download the missing files of species that ``validate_line_sources`` gave ExoMol lines."""
+    names = [name for name, source in (args.line_sources or {}).items() if source == "exomol"]
+    if not names:
+        return
+    try:
+        download_missing_exomol_files(args.exomol_dir, names, wn_ranges)
+    except RuntimeError as exc:
         parser.error(str(exc))
 
 
@@ -698,6 +721,7 @@ def main_atm_overview() -> None:
     if args.hitemp_dir is not None and not any(HITEMP_FILE_PATTERN.match(path.name) for path in args.hitemp_dir.rglob("*")):
         parser.error(f"--hitemp-dir {args.hitemp_dir} contains no HITEMP files")
     validate_line_sources(args, parser, [name for name, _ in line_supported_species(parse_composition(args.composition))])
+    download_exomol_species(args, parser, args.wn_ranges)
     run_atm_overview(args)
 
 

@@ -334,8 +334,8 @@ std::pair<std::int64_t, std::int64_t> accumulate_transitions(
       boltzmann.ndim() != 2 || boltzmann.shape(0) != n_states ||
       boltzmann.shape(1) != n_t || doppler.size() != n_t)
     throw std::invalid_argument("state arrays do not match");
-  if (width.ndim() != 3 || width.shape(1) != 3 || width.shape(2) != n_t)
-    throw std::invalid_argument("width must have shape (2J, 3, temperature)");
+  if (width.ndim() != 3 || width.shape(1) != 5 || width.shape(2) != n_t)
+    throw std::invalid_argument("width must have shape (2J, 5, temperature)");
   if (sigma.ndim() != 2 || sigma.shape(1) != n_grid ||
       sigma.shape(0) != static_cast<py::ssize_t>(nodes.size()))
     throw std::invalid_argument("sigma must have shape (node, grid point)");
@@ -372,10 +372,10 @@ std::pair<std::int64_t, std::int64_t> accumulate_transitions(
     const py::ssize_t hi = search.above(nu + wing);
     if (lo >= hi) continue;
     ++used;
-    const int branch = (jj[upper] - jj[lower]) / 2 + 1;
-    if (branch < 0 || branch > 2 || jj[lower] >= n_j)
-      throw std::runtime_error("a transition changes J by more than one");
-    const double* gamma = w + (jj[lower] * 3 + branch) * n_t;
+    const int branch = (jj[upper] - jj[lower]) / 2 + 2;
+    if (branch < 0 || branch > 4 || jj[lower] >= n_j)
+      throw std::runtime_error("a transition changes J by more than two");
+    const double* gamma = w + (jj[lower] * 5 + branch) * n_t;
     const double *b_up = b + upper * n_t, *b_lo = b + lower * n_t;
     const double common = g[upper] * einstein_a / (nu * nu);
     for (py::ssize_t t = 0; t < n_t; ++t) {
