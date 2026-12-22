@@ -77,7 +77,8 @@ def _normalize_cia_pair_name(pair: str) -> str:
 
 
 _HITRAN_CIA_PAIRS_BY_NAME: dict[str, HitranCiaPair] = {
-    # Default file for each pair in the HITRAN CIA main set (https://hitran.org/cia/).
+    # Default file for each pair of HITRAN CIA (https://hitran.org/cia/): the main-set
+    # file, except for CH4-CH4, which is only in the alternate set.
     "CH4-CH4": HitranCiaPair(pair="CH4-CH4", filename="CH4-CH4_2011.cia"),
     "CH4-HE": HitranCiaPair(pair="CH4-He", filename="CH4-He_2018.cia"),
     "CO2-AR": HitranCiaPair(pair="CO2-Ar", filename="CO2-Ar_2021.cia"),

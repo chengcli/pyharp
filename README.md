@@ -160,7 +160,7 @@ CIA pair workflows now derive the backend directly from `--cia-model`:
 
 If a requested HITRAN pair/model/state combination does not have a configured
 file, pyharp raises an error rather than silently falling back to another CIA
-dataset. HITRAN `2011` does not distinguish `eq` vs `nm` for `H2-H2` and `H2-He`, while `xiz` and
+dataset. `--cia-model 2011` ignores `--h2-state` for `H2-H2` and `H2-He`, while `xiz` and
 `orton` require an explicit H2 spin-state choice through `--h2-state`.
 
 See the [pyharp-plot CLI documentation](https://pyharp.readthedocs.io/en/latest/plot_cli.html)
@@ -168,10 +168,14 @@ for command-specific options and more examples.
 
 Supported built-in HITRAN line species are `CH4`, `CO2`, `H2`, `H2O`, `H2S`,
 `N2`, and `NH3`. Built-in CIA pair resolution includes the self pairs for these species
-where HITRAN CIA data is configured, plus every other pair of the HITRAN CIA
-main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, `CO2-H2O`, `CO2-He`,
+where HITRAN CIA data is configured (`CH4-CH4` is from the alternate set), plus every
+other pair of the HITRAN CIA main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, `CO2-H2O`, `CO2-He`,
 `H2-CH4` (equilibrium H2 by default), `H2-H`, `H2-He`, `He-H`, `N2-Air`,
 `N2-Ar`, `N2-CH4`, `N2-H2`, `N2-H2O`, `N2-He`, `O2-Air`, `O2-CO2` and `O2-N2`.
+`--composition` adds the CIA of every one of these pairs whose two species are in the
+mixture, always with equilibrium H2 for `H2-CH4`. Outside the temperatures of a file the
+nearest one is used, with a warning. Some files cover little: `CO2-He` and `N2-He` only
+300 K, `CO2-H2O` 296 K, `O2-CO2` 293 and 296 K, `H2-H` 1000-2500 K, `He-H` 1500-10000 K.
 
 `pyharp.spectra` does not provide a fixed reference-column radiative-transfer
 experiment. Use the core Pyharp radiative-transfer APIs for column RT

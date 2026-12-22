@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -79,9 +80,20 @@ class CiaDataset:
         temperature_k: float,
         wavenumber_grid_cm1: np.ndarray,
     ) -> np.ndarray:
-        """Interpolate CIA binary cross section in temperature and wavenumber."""
+        """Interpolate CIA binary cross section in temperature and wavenumber.
+
+        Outside the temperatures of the file, the nearest one is used, with a warning.
+        """
         wavenumber_grid_cm1 = np.asarray(wavenumber_grid_cm1, dtype=np.float64)
         temperatures_k, spectra = self._spectra_by_temperature(wavenumber_grid_cm1)
+        lowest, highest = temperatures_k[0], temperatures_k[-1]
+        if not lowest <= temperature_k <= highest:
+            nearest = lowest if temperature_k < lowest else highest
+            warnings.warn(
+                f"{self.pair} CIA: {self.source_path.name} covers {lowest:g}-{highest:g} K; "
+                f"using its {nearest:g} K data at {temperature_k:g} K.",
+                stacklevel=2,
+            )
         interpolated = np.zeros(wavenumber_grid_cm1.shape, dtype=np.float64)
 
         for wave_idx in range(wavenumber_grid_cm1.size):
@@ -126,7 +138,7 @@ def find_cia_download_url(filename: str) -> str:
         # the main one.
         main = [href for href in matches if "/main/" in href.lower()]
         return urljoin(HITRAN_CIA_INDEX_URL, (main or matches)[0])
-    return urljoin(HITRAN_CIA_INDEX_URL, filename)
+    raise FileNotFoundError(f"{HITRAN_CIA_INDEX_URL} does not list {filename}.")
 
 
 def download_cia_file_by_name(
@@ -192,6 +204,14 @@ def normalize_cia_symbol(symbol: str) -> str:
     return "-".join(partners)
 
 
+def _cia_header_symbol(fields: list[str]) -> str:
+    """Return the normalized symbol before the first number, or "" if there is no symbol or no number."""
+    for idx, token in enumerate(fields):
+        if _is_float(token):
+            return normalize_cia_symbol(" ".join(fields[:idx]))
+    return ""
+
+
 def _parse_cia_header(fields: list[str]) -> tuple[str, float] | None:
     """Split a whitespace-tokenized header into (normalized pair, temperature).
 
@@ -200,17 +220,14 @@ def _parse_cia_header(fields: list[str]) -> tuple[str, float] | None:
     token before the first numeric one, followed by wmin, wmax, the number of
     points and the temperature.
     """
-    for idx, token in enumerate(fields):
-        if _is_float(token):
-            break
-    else:
+    symbol = _cia_header_symbol(fields)
+    if not symbol:
         return None
-    if idx == 0:
-        return None
+    idx = next(idx for idx, token in enumerate(fields) if _is_float(token))
     numeric = fields[idx : idx + 4]
     if len(numeric) < 4 or not all(_is_float(token) for token in numeric):
         return None
-    return normalize_cia_symbol(" ".join(fields[:idx])), float(numeric[3])
+    return symbol, float(numeric[3])
 
 
 def parse_cia_file(path: Path, pair: str) -> CiaDataset:
@@ -257,7 +274,8 @@ def parse_cia_file(path: Path, pair: str) -> CiaDataset:
             flush()
             header = _parse_cia_header(header_fields)
             if header is None:
-                if line.startswith("#"):
+                # A "#" line is a comment unless it starts like a header of the wanted pair.
+                if line.startswith("#") and _cia_header_symbol(header_fields).upper() != wanted_pair:
                     current_temperature = None
                     continue
                 raise ValueError(f"Malformed CIA header line: {line}")

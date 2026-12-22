@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from pyharp.spectra.config import resolve_hitran_cia_filename, resolve_hitran_cia_pair
+from pyharp.spectra.hitran_cia_plot import _load_dataset, build_binary_parser
 from pyharp.spectra.hitran_cia_utils import find_cia_download_url, normalize_cia_symbol, parse_cia_file
 
 # Header lines verbatim from the HITRAN 2018 alternate H2-H2 files; rows abridged.
@@ -78,6 +79,31 @@ def test_malformed_header_raises(tmp_path: Path) -> None:
         parse_cia_file(path, "H2-H2")
 
 
+def test_short_comment_header_of_the_wanted_pair_raises(tmp_path: Path) -> None:
+    path = tmp_path / "bad.cia"
+    block = "# H2-H2 0.25 2400.0 1 50.0 1e-44\n 0.25 2.0e-48\n"
+    path.write_text("# H2-H2 0.25 2400.0\n 0.25 1.0e-48\n" + block, encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed CIA header"):
+        parse_cia_file(path, "H2-H2")
+
+
+def test_comments_are_skipped(tmp_path: Path) -> None:
+    path = tmp_path / "comments.cia"
+    comments = "# H2-H2 collision data\n# made in 2018\n# H2-He 0.25 2400.0\n"
+    path.write_text(comments + "# H2-H2 0.25 2400.0 1 50.0 1e-44\n 0.25 2.0e-48\n", encoding="utf-8")
+    assert parse_cia_file(path, "H2-H2").temperatures_k.tolist() == [50.0]
+
+
+@pytest.mark.parametrize("pair", ["H2-CH4", "CH4-H2"])
+def test_plot_reads_a_pair_in_either_order(tmp_path: Path, pair: str) -> None:
+    text = " H2-CH4 0.25 2400.0 1 50.0 1e-44\n 0.25 2.0e-48\n"
+    (tmp_path / "H2-CH4_eq_2011.cia").write_text(text, encoding="utf-8")
+    args = build_binary_parser().parse_args(["--hitran-dir", str(tmp_path), "--pair", pair])
+    dataset = _load_dataset(args)
+    assert dataset.pair == "H2-CH4"
+    assert dataset.temperatures_k.tolist() == [50.0]
+
+
 def test_resolve_hitran_2018_normal_h2_filename() -> None:
     assert resolve_hitran_cia_filename(pair="H2-H2", model="2018", state="nm").filename == "H2-H2_norm_2018.cia"
     assert resolve_hitran_cia_filename(pair="H2-H2", model="2018", state="eq").filename == "H2-H2_eq_2018.cia"
@@ -121,3 +147,27 @@ def test_find_cia_download_url_prefers_main_set(monkeypatch) -> None:
     monkeypatch.setattr("pyharp.spectra.hitran_cia_utils._download_text", lambda _: html)
     assert find_cia_download_url("CO2-CH4_2024.cia") == "https://hitran.org/data/CIA/main/CO2-CH4_2024.cia"
     assert find_cia_download_url("H2-H2_eq_2018.cia") == "https://hitran.org/data/CIA/alternate/H2-H2_eq_2018.cia"
+
+
+def test_find_cia_download_url_matches_the_whole_name(monkeypatch) -> None:
+    # "O2-CO2_2024.cia" is part of "CO2-CO2_2024.cia", which HITRAN lists first.
+    html = (
+        '<a href="/data/CIA/main/CO2-CO2_2024.cia">CO2-CO2</a>'
+        '<a href="/data/CIA/main/O2-CO2_2024.cia">O2-CO2</a>'
+    )
+    monkeypatch.setattr("pyharp.spectra.hitran_cia_utils._download_text", lambda _: html)
+    assert find_cia_download_url("O2-CO2_2024.cia") == "https://hitran.org/data/CIA/main/O2-CO2_2024.cia"
+
+
+def test_find_cia_download_url_reports_an_unknown_file(monkeypatch) -> None:
+    monkeypatch.setattr("pyharp.spectra.hitran_cia_utils._download_text", lambda _: "")
+    with pytest.raises(FileNotFoundError, match="does not list H2-Xe_2011.cia"):
+        find_cia_download_url("H2-Xe_2011.cia")
+
+
+def test_interpolation_outside_the_file_temperatures_warns(tmp_path: Path) -> None:
+    path = tmp_path / "CO2-He_2018.cia"
+    path.write_text(" CO2-He 1.0 2.0 2 300.0 1e-44\n 1.0 2.0e-48\n 2.0 2.0e-48\n", encoding="utf-8")
+    dataset = parse_cia_file(path, "CO2-He")
+    with pytest.warns(UserWarning, match="using its 300 K data at 1000 K"):
+        assert dataset.interpolate_to_grid(1000.0, np.array([1.5])).tolist() == [2.0e-48]
