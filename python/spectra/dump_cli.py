@@ -24,6 +24,7 @@ from .atm_overview import (
     prepare_mixture_local_tables,
     stream_exomol_species,
     uses_local_line_files,
+    validate_hitemp_files,
     validate_line_sources,
     download_exomol_species,
 )
@@ -36,7 +37,6 @@ from .dataset_io import (
     clean_var_token,
     write_dataset,
 )
-from .hitemp_lines import HITEMP_FILE_PATTERN
 from .hitran_cia_utils import load_cia_dataset
 from .hitran_molecule_utils import build_line_provider, download_hitran_lines
 from .hitran_molecule_utils import selected_pressure_bars as _selected_pressure_bars
@@ -114,7 +114,7 @@ def _add_common_arguments(parser: argparse.ArgumentParser, *, include_path_lengt
     parser.add_argument("--wn-range", dest="wn_ranges", action="append", type=parse_wn_range, metavar="MIN,MAX", help="Wavenumber range in cm^-1. Repeat to write one NetCDF per band.")
     parser.add_argument("--resolution", type=float, default=1.0, metavar="CM^-1", help="Wavenumber grid spacing in cm^-1.")
     parser.add_argument("--refresh-hitran", action="store_true", help="Re-download HITRAN line tables even if cached.")
-    parser.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files, e.g. 01_*_HITEMP2010.zip or 02_HITEMP2024.par.bz2. Species with files here use HITEMP lines; the rest use HITRAN. Filtered tables are cached under --hitran-dir/hitemp.")
+    parser.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files, e.g. 01_*_HITEMP2010.zip or 02_HITEMP2024.par.bz2. They need a HITRAN login, so they are not downloaded for you. Species with files here use HITEMP lines; the rest use HITRAN. Filtered tables are cached under --hitran-dir/hitemp.")
     parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi", help="Line-by-line calculator: hapi (HAPI's per-line loop), fast (vectorized, same results) or cpp (compiled, same results, fastest). ExoMol lines always use cpp.")
     add_exomol_arguments(parser)
     parser.add_argument("--broadening-composition", default=None, metavar="BROADENER:FRACTION,...", help="Line-broadening gas composition for molecular line calculations, for example air:0.8,self:0.2 or H2:0.85,He:0.15.")
@@ -133,14 +133,6 @@ def _validate_single_selector(args: argparse.Namespace, parser: argparse.Argumen
     selectors = [bool(args.pair), bool(args.species), bool(args.composition)]
     if sum(selectors) > 1:
         parser.error("choose only one of --pair, --species, or --composition")
-
-
-def _validate_hitemp_dir(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    # Species fall back to HITRAN when they have no HITEMP files, so a wrong path would do so silently.
-    if args.hitemp_dir is not None and not any(
-        HITEMP_FILE_PATTERN.match(path.name) for path in Path(args.hitemp_dir).rglob("*")
-    ):
-        parser.error(f"--hitemp-dir {args.hitemp_dir} contains no HITEMP files")
 
 
 def _validate_state_grid(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -1116,8 +1108,8 @@ def main() -> None:
     args = parser.parse_args()
     _validate_single_selector(args, parser)
     _validate_state_grid(args, parser)
-    _validate_hitemp_dir(args, parser)
     validate_line_sources(args, parser, _line_species_names(args))
+    validate_hitemp_files(args, parser, _selected_wn_ranges(args))
     download_exomol_species(args, parser, _selected_wn_ranges(args))
     if args.command == "xsection":
         wn_ranges = _selected_wn_ranges(args)

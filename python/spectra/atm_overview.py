@@ -34,7 +34,14 @@ from .config import (
 )
 from .exomol_download import download_missing_exomol_files
 from .exomol_lines import has_exomol_files
-from .hitemp_lines import HITEMP_FILE_PATTERN, has_hitemp_files
+from .hitemp_lines import (
+    HITEMP_FILE_PATTERN,
+    HITEMP_MOLECULES,
+    HITEMP_URL,
+    has_hitemp_files,
+    hitemp_download_hint,
+    missing_h2o_files,
+)
 from .hitran_cia_utils import load_cia_dataset
 from .hitran_molecule_plot import (
     _add_legend_if_needed,
@@ -44,6 +51,7 @@ from .hitran_molecule_plot import (
     _style_shared_axis,
 )
 from .hitran_molecule_utils import (
+    LINE_WING_CM1,
     StreamedLineProvider,
     build_line_provider,
     download_hitran_lines,
@@ -196,7 +204,7 @@ def _resolve_line_source(args: argparse.Namespace, species_name: str) -> str:
     choice = (getattr(args, "line_sources", None) or {}).get(species.name)
     if choice is not None:
         if choice == "hitemp" and not present["hitemp"]:
-            raise ValueError(f"--line-source {species.name}:hitemp has no files; check --hitemp-dir")
+            raise ValueError(f"--line-source {species.name}:hitemp has no files in --hitemp-dir. {hitemp_download_hint(species.name)}")
         if choice == "exomol" and species.name not in EXOMOL_ISOTOPOLOGUES:
             raise ValueError(f"ExoMol has no {species.name} lines")
         if choice == "hitran" and not species.in_hitran:
@@ -229,9 +237,32 @@ def validate_line_sources(args: argparse.Namespace, parser: argparse.ArgumentPar
                 f"--exomol-dir {exomol_dir} contains no ExoMol line list; "
                 "name the species to download with --line-source, for example H2O:exomol"
             )
+    args.hitran_by_default = [name for name in sources if sources[name] == "hitran" and name not in (args.line_sources or {})]
     args.line_sources = sources or None
     if exomol_dir is None and "exomol" in sources.values():
         args.exomol_dir = Path(args.hitran_dir) / "exomol_lists"
+
+
+def validate_hitemp_files(args: argparse.Namespace, parser: argparse.ArgumentParser, wn_ranges: Iterable[tuple[float, float]]) -> None:
+    """Report HITEMP files that are missing for the sources ``validate_line_sources`` settled."""
+    if args.hitemp_dir is None:
+        return
+    sources = args.line_sources or {}
+    # Species fall back to HITRAN when they have no HITEMP files, so a wrong path would do so silently.
+    if not any(HITEMP_FILE_PATTERN.match(path.name) for path in Path(args.hitemp_dir).rglob("*")):
+        hints = [hitemp_download_hint(name) for name in sources if name in HITEMP_MOLECULES]
+        parser.error(" ".join([f"--hitemp-dir {args.hitemp_dir} contains no HITEMP files.", *hints]))
+    for name in args.hitran_by_default:
+        if name in HITEMP_MOLECULES:
+            print(f"{name}: no HITEMP files in {args.hitemp_dir}; using HITRAN lines. {hitemp_download_hint(name)}")
+    if sources.get("H2O") == "hitemp":
+        ranges = [(lower - LINE_WING_CM1, upper + LINE_WING_CM1) for lower, upper in wn_ranges]
+        missing = missing_h2o_files(args.hitemp_dir, ranges)
+        if missing:
+            parser.error(
+                f"--hitemp-dir {args.hitemp_dir} lacks H2O files for this range: {', '.join(missing)}. "
+                f"Download them from {HITEMP_URL} (needs a free HITRAN login)."
+            )
 
 
 def download_exomol_species(args: argparse.Namespace, parser: argparse.ArgumentParser, wn_ranges: Iterable[tuple[float, float]]) -> None:
@@ -718,9 +749,8 @@ def build_atm_overview_parser() -> argparse.ArgumentParser:
 def main_atm_overview() -> None:
     parser = build_atm_overview_parser()
     args = parser.parse_args()
-    if args.hitemp_dir is not None and not any(HITEMP_FILE_PATTERN.match(path.name) for path in args.hitemp_dir.rglob("*")):
-        parser.error(f"--hitemp-dir {args.hitemp_dir} contains no HITEMP files")
     validate_line_sources(args, parser, [name for name, _ in line_supported_species(parse_composition(args.composition))])
+    validate_hitemp_files(args, parser, args.wn_ranges)
     download_exomol_species(args, parser, args.wn_ranges)
     run_atm_overview(args)
 

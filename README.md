@@ -110,6 +110,10 @@ lists such as H2O POKAZATEL work too. In a `--composition`, species without file
 HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
 option if a species has both HITEMP and ExoMol files.
 
+HITEMP files need a free HITRAN login, so download them yourself from
+<https://hitran.org/hitemp/> and pass their directory with `--hitemp-dir`; if a file is
+missing, the command names it.
+
 For HITRAN and HITEMP lines, `--line-engine` picks the calculator: `hapi` (the
 default), or `fast` (numpy) and `cpp` (compiled), which reproduce its results faster.
 
