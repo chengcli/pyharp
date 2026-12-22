@@ -165,10 +165,14 @@ def _load_dataset(args: argparse.Namespace):
             state=args.h2_state,
             refresh=args.refresh,
         )
+    pair = args.pair
+    if not args.filename:
+        # The file labels its blocks H2-CH4 when the pair is given as CH4-H2.
+        pair = resolve_hitran_cia_filename(pair=args.pair, model=args.cia_model, state=args.h2_state).pair
     return load_cia_dataset(
         cache_dir=args.hitran_dir,
         filename=_resolve_filename(args),
-        pair=args.pair,
+        pair=pair,
         refresh=args.refresh,
     )
 

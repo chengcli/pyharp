@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -79,9 +80,20 @@ class CiaDataset:
         temperature_k: float,
         wavenumber_grid_cm1: np.ndarray,
     ) -> np.ndarray:
-        """Interpolate CIA binary cross section in temperature and wavenumber."""
+        """Interpolate CIA binary cross section in temperature and wavenumber.
+
+        Outside the temperatures of the file, the nearest one is used, with a warning.
+        """
         wavenumber_grid_cm1 = np.asarray(wavenumber_grid_cm1, dtype=np.float64)
         temperatures_k, spectra = self._spectra_by_temperature(wavenumber_grid_cm1)
+        lowest, highest = temperatures_k[0], temperatures_k[-1]
+        if not lowest <= temperature_k <= highest:
+            nearest = lowest if temperature_k < lowest else highest
+            warnings.warn(
+                f"{self.pair} CIA: {self.source_path.name} covers {lowest:g}-{highest:g} K; "
+                f"using its {nearest:g} K data at {temperature_k:g} K.",
+                stacklevel=2,
+            )
         interpolated = np.zeros(wavenumber_grid_cm1.shape, dtype=np.float64)
 
         for wave_idx in range(wavenumber_grid_cm1.size):
@@ -117,10 +129,16 @@ def find_cia_download_url(filename: str) -> str:
     parser = _HrefCollector()
     parser.feed(html)
     filename_lower = filename.lower()
-    for href in parser.hrefs:
-        if filename_lower in href.lower():
-            return urljoin(HITRAN_CIA_INDEX_URL, href)
-    return urljoin(HITRAN_CIA_INDEX_URL, filename)
+    matches = [href for href in parser.hrefs if href.lower().rsplit("/", 1)[-1] == filename_lower]
+    if not matches:
+        matches = [href for href in parser.hrefs if filename_lower in href.lower()]
+    if matches:
+        # Some filenames (CO2-CH4_2024.cia, N2-Ar_2024.cia) are listed under
+        # both the main and the alternate sets with different contents: take
+        # the main one.
+        main = [href for href in matches if "/main/" in href.lower()]
+        return urljoin(HITRAN_CIA_INDEX_URL, (main or matches)[0])
+    raise FileNotFoundError(f"{HITRAN_CIA_INDEX_URL} does not list {filename}.")
 
 
 def download_cia_file_by_name(
@@ -151,65 +169,120 @@ def download_cia_file(config: SpectroscopyConfig) -> Path:
     )
 
 
+_H2_SPIN_STATE_PREFIXES = ("eq-", "norm-", "nm-", "n-", "o-", "p-")
+
+
+def _is_float(token: str) -> bool:
+    try:
+        float(token)
+    except ValueError:
+        return False
+    return True
+
+
+def normalize_cia_symbol(symbol: str) -> str:
+    """Return the canonical ``A-B`` pair label of a HITRAN CIA chemical symbol.
+
+    Plain labels such as ``CO2-CO2`` are returned as they are. The HITRAN 2018
+    alternate H2-H2 sets write the two partners apart, joined by ``--`` and
+    sometimes tagged with a spin state (``eq-H2 -- eq-H2``, ``n-H2 -- n-H2``,
+    ``H2 -- H2``); the separator and the spin-state prefixes are dropped, so
+    each of these becomes ``H2-H2``.
+    """
+    symbol = " ".join(str(symbol).split())
+    if "--" not in symbol:
+        return symbol.replace(" ", "")
+    partners = []
+    for partner in symbol.split("--"):
+        partner = partner.strip()
+        lowered = partner.lower()
+        for prefix in _H2_SPIN_STATE_PREFIXES:
+            if lowered.startswith(prefix) and len(partner) > len(prefix):
+                partner = partner[len(prefix) :]
+                break
+        partners.append(partner)
+    return "-".join(partners)
+
+
+def _cia_header_symbol(fields: list[str]) -> str:
+    """Return the normalized symbol before the first number, or "" if there is no symbol or no number."""
+    for idx, token in enumerate(fields):
+        if _is_float(token):
+            return normalize_cia_symbol(" ".join(fields[:idx]))
+    return ""
+
+
+def _parse_cia_header(fields: list[str]) -> tuple[str, float] | None:
+    """Split a whitespace-tokenized header into (normalized pair, temperature).
+
+    The chemical symbol may span several tokens, so the numeric columns are
+    located after it rather than at fixed token positions: the symbol is every
+    token before the first numeric one, followed by wmin, wmax, the number of
+    points and the temperature.
+    """
+    symbol = _cia_header_symbol(fields)
+    if not symbol:
+        return None
+    idx = next(idx for idx, token in enumerate(fields) if _is_float(token))
+    numeric = fields[idx : idx + 4]
+    if len(numeric) < 4 or not all(_is_float(token) for token in numeric):
+        return None
+    return symbol, float(numeric[3])
+
+
 def parse_cia_file(path: Path, pair: str) -> CiaDataset:
-    """Parse a HITRAN CIA file into temperature-tagged blocks."""
+    """Parse a HITRAN CIA file into temperature-tagged blocks.
+
+    ``pair`` is matched case-insensitively against the normalized chemical
+    symbol of each block header, so ``"H2-H2"`` also selects the blocks of the
+    HITRAN 2018 alternate files labelled ``eq-H2 -- eq-H2`` or ``n-H2 -- n-H2``.
+    """
+    wanted_pair = normalize_cia_symbol(pair).upper()
     blocks: list[CiaBlock] = []
     current_temperature: float | None = None
     current_wavenumber: list[float] = []
     current_cross_section: list[float] = []
+
+    def flush() -> None:
+        if current_temperature is not None and current_wavenumber:
+            blocks.append(
+                CiaBlock(
+                    temperature_k=current_temperature,
+                    wavenumber_cm1=np.array(current_wavenumber, dtype=np.float64),
+                    binary_cross_section_cm5_molecule2=np.array(current_cross_section, dtype=np.float64),
+                )
+            )
+        current_wavenumber.clear()
+        current_cross_section.clear()
 
     with open(path, "r", encoding="utf-8") as handle:
         for raw_line in handle:
             line = raw_line.strip()
             if not line:
                 continue
-            parts = line.split()
-            is_header = False
             if line.startswith("#"):
-                is_header = True
                 header_fields = line[1:].split()
-            elif parts and "-" in parts[0] and len(parts) >= 5:
-                is_header = True
-                header_fields = parts
             else:
-                header_fields = []
-
-            if is_header:
-                if current_temperature is not None and current_wavenumber:
-                    blocks.append(
-                        CiaBlock(
-                            temperature_k=current_temperature,
-                            wavenumber_cm1=np.array(current_wavenumber, dtype=np.float64),
-                            binary_cross_section_cm5_molecule2=np.array(current_cross_section, dtype=np.float64),
-                        )
-                    )
-                    current_wavenumber = []
-                    current_cross_section = []
-                if not header_fields:
+                parts = line.split()
+                if _is_float(parts[0]):
+                    if current_temperature is not None and len(parts) >= 2:
+                        current_wavenumber.append(float(parts[0]))
+                        current_cross_section.append(float(parts[1]))
                     continue
-                if header_fields[0].upper() != pair.upper():
+                header_fields = parts
+
+            flush()
+            header = _parse_cia_header(header_fields)
+            if header is None:
+                # A "#" line is a comment unless it starts like a header of the wanted pair.
+                if line.startswith("#") and _cia_header_symbol(header_fields).upper() != wanted_pair:
                     current_temperature = None
                     continue
-                if len(header_fields) < 5:
-                    raise ValueError(f"Malformed CIA header line: {line}")
-                current_temperature = float(header_fields[4])
-                continue
+                raise ValueError(f"Malformed CIA header line: {line}")
+            header_pair, header_temperature = header
+            current_temperature = header_temperature if header_pair.upper() == wanted_pair else None
 
-            if current_temperature is None:
-                continue
-            if len(parts) < 2:
-                continue
-            current_wavenumber.append(float(parts[0]))
-            current_cross_section.append(float(parts[1]))
-
-    if current_temperature is not None and current_wavenumber:
-        blocks.append(
-            CiaBlock(
-                temperature_k=current_temperature,
-                wavenumber_cm1=np.array(current_wavenumber, dtype=np.float64),
-                binary_cross_section_cm5_molecule2=np.array(current_cross_section, dtype=np.float64),
-            )
-        )
+    flush()
 
     if not blocks:
         raise ValueError(f"No CIA data found for pair {pair!r} in {path}.")

@@ -119,9 +119,10 @@ Shared Options
     ``2018`` use HITRAN. ``xiz`` and ``orton`` use the legacy H2 tables.
 
 ``--h2-state {eq,nm}``
-    H2 spin-state selector for ``--pair`` workflows. This affects HITRAN
-    ``2018`` H2-H2 tables and the legacy ``xiz``/``orton`` tables. HITRAN
-    ``2011`` does not distinguish ``eq`` and ``nm``.
+    H2 spin-state selector for ``--pair`` workflows. This affects the
+    HITRAN ``2018`` H2-H2 and ``2011`` H2-CH4 tables and the legacy
+    ``xiz``/``orton`` tables. ``--cia-model 2011`` ignores it for H2-H2 and
+    H2-He.
 
 ``--refresh-hitran`` and ``--refresh-cia``
     Re-download cached HITRAN line or CIA inputs.
@@ -142,8 +143,8 @@ For pair workflows, ``--cia-model`` determines both the backend and the file
 family:
 
 * ``--cia-model auto`` uses the built-in HITRAN default filename mapping
-* ``--cia-model 2011`` resolves ``H2-H2_2011.cia`` or ``H2-He_2011.cia``
-* ``--cia-model 2018 --h2-state eq|nm`` resolves ``H2-H2_eq_2018.cia`` or ``H2-H2_nm_2018.cia``
+* ``--cia-model 2011`` resolves ``H2-H2_2011.cia`` or ``H2-He_2011.cia``, and for H2-CH4 ``H2-CH4_eq_2011.cia`` or ``H2-CH4_norm_2011.cia`` by ``--h2-state eq|nm``
+* ``--cia-model 2018 --h2-state eq|nm`` resolves ``H2-H2_eq_2018.cia`` or ``H2-H2_norm_2018.cia``
 * ``--cia-model xiz|orton --h2-state eq|nm`` resolves one of the downloaded legacy H2 tables
 
 If a requested HITRAN pair/model/state combination has no configured file,

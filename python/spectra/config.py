@@ -77,15 +77,33 @@ def _normalize_cia_pair_name(pair: str) -> str:
 
 
 _HITRAN_CIA_PAIRS_BY_NAME: dict[str, HitranCiaPair] = {
-    "CO2-CO2": HitranCiaPair(pair="CO2-CO2", filename="CO2-CO2_2024.cia"),
-    "H2-H2": HitranCiaPair(pair="H2-H2", filename="H2-H2_2011.cia"),
+    # Default file for each pair of HITRAN CIA (https://hitran.org/cia/): the main-set
+    # file, except for CH4-CH4, which is only in the alternate set.
     "CH4-CH4": HitranCiaPair(pair="CH4-CH4", filename="CH4-CH4_2011.cia"),
-    "N2-N2": HitranCiaPair(pair="N2-N2", filename="N2-N2_2021.cia"),
-    "O2-O2": HitranCiaPair(pair="O2-O2", filename="O2-O2_2024.cia"),
+    "CH4-HE": HitranCiaPair(pair="CH4-He", filename="CH4-He_2018.cia"),
+    "CO2-AR": HitranCiaPair(pair="CO2-Ar", filename="CO2-Ar_2021.cia"),
     "CO2-CH4": HitranCiaPair(pair="CO2-CH4", filename="CO2-CH4_2024.cia"),
+    "CO2-CO2": HitranCiaPair(pair="CO2-CO2", filename="CO2-CO2_2024.cia"),
     "CO2-H2": HitranCiaPair(pair="CO2-H2", filename="CO2-H2_2024.cia"),
+    "CO2-H2O": HitranCiaPair(pair="CO2-H2O", filename="CO2-H2O_2024.cia"),
+    "CO2-HE": HitranCiaPair(pair="CO2-He", filename="CO2-He_2018.cia"),
+    # The main set has only spin-state-specific H2-CH4 files; equilibrium H2 by default.
+    "H2-CH4": HitranCiaPair(pair="H2-CH4", filename="H2-CH4_eq_2011.cia"),
+    "H2-H": HitranCiaPair(pair="H2-H", filename="H2-H_2011.cia"),
+    "H2-H2": HitranCiaPair(pair="H2-H2", filename="H2-H2_2011.cia"),
     "H2-HE": HitranCiaPair(pair="H2-He", filename="H2-He_2011.cia"),
+    "HE-H": HitranCiaPair(pair="He-H", filename="He-H_2011.cia"),
+    "N2-AIR": HitranCiaPair(pair="N2-Air", filename="N2-air_2018.cia"),
+    "N2-AR": HitranCiaPair(pair="N2-Ar", filename="N2-Ar_2024.cia"),
     "N2-CH4": HitranCiaPair(pair="N2-CH4", filename="N2-CH4_2024.cia"),
+    "N2-H2": HitranCiaPair(pair="N2-H2", filename="N2-H2_2024.cia"),
+    "N2-H2O": HitranCiaPair(pair="N2-H2O", filename="N2-H2O_2018.cia"),
+    "N2-HE": HitranCiaPair(pair="N2-He", filename="N2-He_2018.cia"),
+    "N2-N2": HitranCiaPair(pair="N2-N2", filename="N2-N2_2021.cia"),
+    "O2-AIR": HitranCiaPair(pair="O2-Air", filename="O2-air_2024.cia"),
+    "O2-CO2": HitranCiaPair(pair="O2-CO2", filename="O2-CO2_2024.cia"),
+    "O2-N2": HitranCiaPair(pair="O2-N2", filename="O2-N2_2024.cia"),
+    "O2-O2": HitranCiaPair(pair="O2-O2", filename="O2-O2_2024.cia"),
 }
 
 
@@ -199,6 +217,12 @@ def resolve_hitran_cia_filename(*, pair: str, model: str = "auto", state: str = 
             return HitranCiaPair(pair="H2-H2", filename="H2-H2_2011.cia")
         if resolved_pair in {"H2-HE", "HE-H2"}:
             return HitranCiaPair(pair="H2-He", filename="H2-He_2011.cia")
+        if resolved_pair in {"H2-CH4", "CH4-H2"}:
+            if state_key == "eq":
+                return HitranCiaPair(pair="H2-CH4", filename="H2-CH4_eq_2011.cia")
+            if state_key == "nm":
+                return HitranCiaPair(pair="H2-CH4", filename="H2-CH4_norm_2011.cia")
+            raise ValueError(f"Unsupported HITRAN CIA state {state!r}. Supported states: eq, nm.")
         raise ValueError(f"No HITRAN {model_key} CIA file is configured for pair {pair!r}.")
     if model_key == "2018":
         if resolved_pair != "H2-H2":
@@ -206,7 +230,7 @@ def resolve_hitran_cia_filename(*, pair: str, model: str = "auto", state: str = 
         if state_key == "eq":
             return HitranCiaPair(pair="H2-H2", filename="H2-H2_eq_2018.cia")
         if state_key == "nm":
-            return HitranCiaPair(pair="H2-H2", filename="H2-H2_nm_2018.cia")
+            return HitranCiaPair(pair="H2-H2", filename="H2-H2_norm_2018.cia")
         raise ValueError(f"Unsupported HITRAN CIA state {state!r}. Supported states: eq, nm.")
     raise ValueError(f"Unsupported HITRAN CIA model {model!r}. Supported values: auto, 2011, 2018.")
 
