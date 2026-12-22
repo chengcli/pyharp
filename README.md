@@ -93,6 +93,19 @@ pyharp-dump xsection --pair H2-H2 --cia-model xiz --h2-state eq --temperature-k 
 pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
+To use ExoMol lines, download a line list's `.states`, `.trans`, `.pf` and `.def`
+files and the isotopologue's `.broad` files, keep their original names, and pass
+the directory with the fast line engine:
+
+```bash
+pyharp-dump xsection --species CO --exomol-dir exomol/CO --line-engine fast --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
+```
+
+Only isotopologues with files there are included. Species without files keep
+HITRAN (or HITEMP) lines; use `--line-source CO:exomol,CH4:hitemp` to choose per
+species. Tables keep every transition in the band, so large line lists need a
+narrow `--wn-range` and enough disk space under `--hitran-dir`.
+
 Use repeated `--wn-range=min,max` values to write one NetCDF file per band.
 When you also pass `--output`, pyharp appends `_<wnmin>_<wnmax>` to the
 requested stem for each generated file.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
@@ -24,6 +24,7 @@ import numpy as np
 
 from .config import (
     LINE_ENGINES,
+    LINE_SOURCES,
     SpectroscopyConfig,
     SpectralBandConfig,
     parse_broadening_composition,
@@ -31,6 +32,7 @@ from .config import (
     supported_hitran_cia_pairs,
     supported_hitran_species_names,
 )
+from .exomol_lines import EXOMOL_ISOTOPOLOGUES, has_exomol_files
 from .hitemp_lines import HITEMP_FILE_PATTERN, has_hitemp_files
 from .hitran_cia_utils import load_cia_dataset
 from .hitran_molecule_plot import (
@@ -137,6 +139,7 @@ def _build_species_config(
     hitemp_dir: Path | None = None,
     hitemp_temperatures_k: tuple[float, ...] | None = None,
     line_engine: str = "hapi",
+    exomol_dir: Path | None = None,
 ) -> SpectroscopyConfig:
     return SpectroscopyConfig(
         output_path=Path("output") / "unused.nc",
@@ -148,45 +151,113 @@ def _build_species_config(
         hitemp_dir=hitemp_dir,
         hitemp_temperatures_k=hitemp_temperatures_k,
         line_engine=line_engine,
+        exomol_dir=exomol_dir,
     )
 
 
-def line_source_options(args: argparse.Namespace, species_name: str, *, temperature_k: float) -> dict[str, object]:
-    """Return the line source and engine fields: HITEMP for species with files in ``args.hitemp_dir``, HITRAN otherwise.
+def parse_line_sources(value: str) -> dict[str, str]:
+    """Parse ``SPECIES:SOURCE,...`` into canonical species names and line sources."""
+    result: dict[str, str] = {}
+    for chunk in str(value).split(","):
+        name, sep, source = (part.strip() for part in chunk.partition(":"))
+        if not sep or source.lower() not in LINE_SOURCES:
+            raise argparse.ArgumentTypeError(
+                f"line sources must have the form SPECIES:SOURCE with SOURCE one of {', '.join(LINE_SOURCES)}; got {chunk!r}"
+            )
+        try:
+            species_name = resolve_hitran_species(name).name
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
+        if species_name in result:
+            raise argparse.ArgumentTypeError(f"{species_name} has more than one line source")
+        result[species_name] = source.lower()
+    return result
 
+
+def add_exomol_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded ExoMol files with their original names: .states, .trans, .pf, .def and .broad. Species with a line list here use ExoMol lines, for the isotopologues present only. Needs --line-engine fast. Tables are cached under --hitran-dir/exomol.")
+    parser.add_argument("--line-source", dest="line_sources", type=parse_line_sources, default=None, metavar="SPECIES:SOURCE,...", help="Line source per species (hitran, hitemp or exomol), for example H2O:exomol,CH4:hitemp. Needed for species with both HITEMP and ExoMol files; the rest are chosen from the files present.")
+
+
+def _resolve_line_source(args: argparse.Namespace, species_name: str) -> str:
+    species = resolve_hitran_species(species_name)
+    hitemp_dir = getattr(args, "hitemp_dir", None)
+    exomol_dir = getattr(args, "exomol_dir", None)
+    present = {
+        "hitemp": hitemp_dir is not None and has_hitemp_files(hitemp_dir, species.molecule_id),
+        "exomol": exomol_dir is not None and has_exomol_files(exomol_dir, species.name),
+    }
+    choice = (getattr(args, "line_sources", None) or {}).get(species.name)
+    if choice is not None:
+        if not present.get(choice, True):
+            raise ValueError(f"--line-source {species.name}:{choice} has no files; check --{choice}-dir")
+        return choice
+    if all(present.values()):
+        raise ValueError(f"{species.name} has both HITEMP and ExoMol files; choose one with --line-source")
+    return next((source for source, found in present.items() if found), "hitran")
+
+
+def validate_line_sources(args: argparse.Namespace, parser: argparse.ArgumentParser, species_names: Iterable[str]) -> None:
+    """Report unusable ExoMol options before any work starts."""
+    exomol_dir = args.exomol_dir
+    # Species fall back to HITRAN when they have no ExoMol files, so a wrong path would do so silently.
+    if exomol_dir is not None and not any(has_exomol_files(exomol_dir, name) for name in EXOMOL_ISOTOPOLOGUES):
+        parser.error(f"--exomol-dir {exomol_dir} contains no ExoMol line list")
+    names = tuple(species_names)
+    try:
+        unused = sorted(set(args.line_sources or {}) - {resolve_hitran_species(name).name for name in names})
+        if unused:
+            raise ValueError(f"--line-source names species that are not computed: {', '.join(unused)}")
+        sources = [_resolve_line_source(args, name) for name in names]
+    except ValueError as exc:
+        parser.error(str(exc))
+    if "exomol" in sources and args.line_engine != "fast":
+        parser.error("ExoMol lines need --line-engine fast")
+
+
+def line_source_options(args: argparse.Namespace, species_name: str, *, temperature_k: float) -> dict[str, object]:
+    """Return the line source and engine fields for one species.
+
+    A species uses its ``args.line_sources`` entry, else HITEMP or ExoMol when it has files in
+    ``args.hitemp_dir`` or ``args.exomol_dir``, else HITRAN.
     HITEMP lines are screened at ``args.line_temperatures_k``, the temperatures of every
     state in a multi-state run so they share one table; a lone state uses its own temperature.
     """
     refresh = bool(getattr(args, "refresh_hitran", False))
     line_engine = getattr(args, "line_engine", "hapi")
-    hitemp_dir = getattr(args, "hitemp_dir", None)
-    if hitemp_dir is None or not has_hitemp_files(hitemp_dir, resolve_hitran_species(species_name).molecule_id):
+    source = _resolve_line_source(args, species_name)
+    if source == "hitran":
         return {"refresh_hitran": refresh, "line_engine": line_engine}
     # Tables prebuilt by the main process must not be rebuilt by every worker.
     ready = bool(getattr(args, "hitemp_tables_ready", False))
+    options = {"line_engine": line_engine, "line_source": source, "refresh_hitran": refresh and not ready}
+    if source == "exomol":
+        return {**options, "exomol_dir": Path(args.exomol_dir)}
     return {
-        "line_engine": line_engine,
-        "line_source": "hitemp",
-        "hitemp_dir": Path(hitemp_dir),
+        **options,
+        "hitemp_dir": Path(args.hitemp_dir),
         "hitemp_temperatures_k": getattr(args, "line_temperatures_k", None) or (temperature_k,),
-        "refresh_hitran": refresh and not ready,
     }
 
 
-def prepare_mixture_hitemp_tables(args: argparse.Namespace, wn_ranges: list[tuple[float, float]]) -> None:
-    """Build the HITEMP tables for ``args.line_temperatures_k`` once, before parallel workers reuse them."""
-    if getattr(args, "hitemp_dir", None) is None:
+def uses_local_line_files(args: argparse.Namespace) -> bool:
+    return getattr(args, "hitemp_dir", None) is not None or getattr(args, "exomol_dir", None) is not None
+
+
+def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple[float, float]]) -> None:
+    """Build the HITEMP and ExoMol tables once, before parallel workers reuse them."""
+    if not uses_local_line_files(args):
         return
     composition = parse_composition(args.composition)
     for wn_range in wn_ranges:
         band = build_band_from_range(wn_range, float(args.resolution))
-        for species_name, _ in _line_supported_species(composition):
+        for species_name, _ in line_supported_species(composition):
             options = line_source_options(args, species_name, temperature_k=args.line_temperatures_k[0])
-            if options.get("line_source") != "hitemp":
+            if "line_source" not in options:
                 continue
             config = _build_species_config(species_name=species_name, band=band, hitran_dir=args.hitran_dir, **options)
             line_db = download_hitran_lines(config, band)
-            print(f"{species_name} lines: HITEMP table {line_db.cache_dir}")
+            print(f"{species_name} lines: {config.line_source.upper()} table {line_db.cache_dir}")
 
 
 def _find_binary_pairs(composition: dict[str, float]) -> tuple[tuple[str, str, str, str], ...]:
@@ -201,7 +272,7 @@ def _find_binary_pairs(composition: dict[str, float]) -> tuple[tuple[str, str, s
     return tuple(pairs)
 
 
-def _line_supported_species(composition: dict[str, float]) -> tuple[tuple[str, float], ...]:
+def line_supported_species(composition: dict[str, float]) -> tuple[tuple[str, float], ...]:
     supported = set(supported_hitran_species_names())
     return tuple((name, composition[name]) for name in composition if name in supported)
 
@@ -224,7 +295,7 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
     secondary_total = np.zeros(grid.shape, dtype=np.float64)
     manifest_sources: list[dict[str, object]] = []
 
-    for species_name, mole_fraction in _line_supported_species(composition):
+    for species_name, mole_fraction in line_supported_species(composition):
         config = _build_species_config(
             species_name=species_name,
             band=band,
@@ -578,6 +649,7 @@ def build_atm_overview_parser() -> argparse.ArgumentParser:
     parser.add_argument("--refresh-cia", action="store_true")
     parser.add_argument("--hitemp-dir", type=Path, default=None)
     parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi")
+    add_exomol_arguments(parser)
     parser.add_argument("--figure", type=Path, default=Path("output/atm_overview.pdf"))
     parser.add_argument("--manifest", type=Path, default=None)
     return parser
@@ -588,6 +660,7 @@ def main_atm_overview() -> None:
     args = parser.parse_args()
     if args.hitemp_dir is not None and not any(HITEMP_FILE_PATTERN.match(path.name) for path in args.hitemp_dir.rglob("*")):
         parser.error(f"--hitemp-dir {args.hitemp_dir} contains no HITEMP files")
+    validate_line_sources(args, parser, [name for name, _ in line_supported_species(parse_composition(args.composition))])
     run_atm_overview(args)
 
 
@@ -599,11 +672,11 @@ def run_atm_overview(args: argparse.Namespace) -> None:
 
     wn_ranges = list(args.wn_ranges)
     state_pairs = _state_pairs(args)
-    if getattr(args, "hitemp_dir", None) is not None:
+    if uses_local_line_files(args):
         temperatures = [temperature_k for temperature_k, _ in state_pairs]
         args = argparse.Namespace(**vars(args))
         args.line_temperatures_k = tuple(temperatures)
-        prepare_mixture_hitemp_tables(args, wn_ranges)
+        prepare_mixture_local_tables(args, wn_ranges)
         args.hitemp_tables_ready = True
     tasks: list[tuple[argparse.Namespace, tuple[float, float]]] = []
     page_metadata: list[tuple[float, float, tuple[float, float]]] = []

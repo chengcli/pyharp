@@ -16,6 +16,12 @@ import numpy as np
 os.environ.setdefault("MPLCONFIGDIR", str(Path(tempfile.gettempdir()) / "spectra_matplotlib"))
 
 from .config import SpectralBandConfig, SpectroscopyConfig, parse_broadening_composition, resolve_hitran_cia_pair
+from .exomol_lines import (
+    find_exomol_line_lists,
+    load_exomol_partition_sum,
+    load_exomol_table,
+    prepare_exomol_table,
+)
 from .hitemp_lines import derive_hitemp_table, prepare_hitemp_table
 from .hitran_cia_utils import load_cia_dataset
 from .line_kernel import load_line_table, volume_concentration_cm3, voigt_cross_section
@@ -239,6 +245,7 @@ class FastLineProvider:
             self.cache_dir, table_name
         )
         self._lines = load_line_table(self.cache_dir, table_name)
+        self._partition_sum = self._hapi.PYTIPS
 
     broadening_summary = HapiLineProvider.broadening_summary
 
@@ -260,7 +267,7 @@ class FastLineProvider:
             diluent=self.diluent,
             intensity_threshold=self.min_line_strength,
             wing_cm1=LINE_WING_CM1,
-            partition_sum=self._hapi.PYTIPS,
+            partition_sum=self._partition_sum,
             molecular_mass=self._hapi.molecularMass,
             faddeeva=self._hapi.hum1_wei,
             boltzmann_cgs=self._hapi.cBolts,
@@ -277,6 +284,42 @@ class FastLineProvider:
         """Return line absorption coefficient on the requested grid."""
         sigma = self.cross_section_cm2_molecule(wavenumber_grid_cm1, temperature_k, pressure_pa)
         return sigma * volume_concentration_cm3(float(pressure_pa) / 101_325.0, float(temperature_k), self._hapi.cBolts)
+
+
+class ExomolLineProvider(FastLineProvider):
+    """Compute line absorption from an ExoMol table built by :mod:`exomol_lines`.
+
+    Uses the line list's own partition function and J-dependent broadening.
+    """
+
+    def __init__(
+        self,
+        table_name: str,
+        cache_dir: Path,
+        diluent: dict[str, float] | None = None,
+        min_line_strength: float = 1.0e-27,
+        available_broadener_keys: tuple[str, ...] | None = None,
+    ) -> None:
+        self._hapi = _import_hapi()
+        self.table_name = table_name
+        self.cache_dir = Path(cache_dir)
+        self.requested_diluent = dict(diluent or {"self": 1.0})
+        self._lines, metadata = load_exomol_table(self.cache_dir, table_name)
+        self.diluent, self.diluent_fallbacks = _resolve_effective_diluent(
+            self._hapi,
+            table_name=table_name,
+            cache_dir=self.cache_dir,
+            requested_diluent=self.requested_diluent,
+            available=tuple(metadata["broadeners"]),
+        )
+        self.min_line_strength = float(min_line_strength)
+        self._screening_temperatures_k = None
+        self._partition_sum = load_exomol_partition_sum(self.cache_dir, table_name)
+        self._notes = [note for note in metadata["notes"] if note.partition(":")[0] in self.diluent]
+
+    def broadening_summary(self) -> str:
+        """Return the effective broadening, naming any ``.def`` default widths in use."""
+        return "; ".join([super().broadening_summary(), *self._notes])
 
 
 def _available_broadener_keys_from_header(cache_dir: Path, table_name: str) -> tuple[str, ...]:
@@ -437,6 +480,8 @@ def download_hitran_lines(config: SpectroscopyConfig, band: SpectralBandConfig) 
     """Fetch line centers over the output band plus the fixed line wings."""
     if config.line_source == "hitemp":
         return load_hitemp_lines(config, band)
+    if config.line_source == "exomol":
+        return load_exomol_lines(config, band)
     config.ensure_directories()
     hapi = _import_hapi()
     line_band = _line_source_band(band)
@@ -565,6 +610,41 @@ def load_hitemp_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> L
     )
 
 
+def load_exomol_lines(config: SpectroscopyConfig, band: SpectralBandConfig) -> LineDatabase:
+    """Build (or reuse) the table of local ExoMol transitions over the band plus line wings."""
+    config.ensure_directories()
+    hapi = _import_hapi()
+    line_band = _line_source_band(band)
+    table_name = config.resolved_line_table_name(line_band)
+    table_dir = config.hitran_cache_dir / "exomol" / table_name
+    wanted = config.resolved_isotopologue_ids()
+    line_lists = [
+        item for item in find_exomol_line_lists(config.exomol_dir, config.hitran_species.name) if item.local_iso_id in wanted
+    ]
+    metadata = prepare_exomol_table(
+        line_lists=line_lists,
+        table_dir=table_dir,
+        table_name=table_name,
+        molecule_id=config.molecule_id,
+        wavenumber_min_cm1=line_band.wavenumber_min_cm1,
+        wavenumber_max_cm1=line_band.wavenumber_max_cm1,
+        abundance=hapi.abundance,
+        refresh=config.refresh_hitran,
+    )
+    if metadata["number_of_rows"] == 0:
+        raise RuntimeError(
+            f"No ExoMol lines for {config.hitran_species.name} over "
+            f"{line_band.wavenumber_min_cm1:g}-{line_band.wavenumber_max_cm1:g} cm^-1 in {config.exomol_dir}."
+        )
+    return LineDatabase(
+        table_name=table_name,
+        cache_dir=table_dir,
+        wavenumber_min_cm1=line_band.wavenumber_min_cm1,
+        wavenumber_max_cm1=line_band.wavenumber_max_cm1,
+        available_broadener_keys=tuple(metadata["broadeners"]),
+    )
+
+
 def load_hitran_line_list(
     config: SpectroscopyConfig,
     band: SpectralBandConfig,
@@ -572,7 +652,9 @@ def load_hitran_line_list(
 ) -> HitranLineList:
     """Load discrete HITRAN line positions and tabulated intensities for the configured species."""
     line_db = line_db or download_hitran_lines(config, band)
-    if config.line_engine == "fast":
+    if config.line_source == "exomol":
+        data, _ = load_exomol_table(line_db.cache_dir, line_db.table_name)
+    elif config.line_engine == "fast":
         data = load_line_table(line_db.cache_dir, line_db.table_name)
     else:
         hapi = _import_hapi()
@@ -601,7 +683,10 @@ def build_line_provider(
     line_db: LineDatabase,
 ) -> HapiLineProvider | FastLineProvider:
     """Construct the configured line provider using the config's broadening rules."""
-    provider = FastLineProvider if config.line_engine == "fast" else HapiLineProvider
+    if config.line_source == "exomol":
+        provider = ExomolLineProvider
+    else:
+        provider = FastLineProvider if config.line_engine == "fast" else HapiLineProvider
     return provider(
         line_db.table_name,
         cache_dir=line_db.cache_dir,

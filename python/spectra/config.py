@@ -10,7 +10,7 @@ import numpy as np
 
 from .hitemp_lines import DEFAULT_HITEMP_TEMPERATURE_RANGE_K
 
-LINE_SOURCES = ("hitran", "hitemp")
+LINE_SOURCES = ("hitran", "hitemp", "exomol")
 LINE_ENGINES = ("hapi", "fast")
 
 
@@ -353,6 +353,7 @@ class SpectroscopyConfig:
     hitemp_dir: Path | None = None
     hitemp_temperatures_k: tuple[float, ...] | None = None
     line_engine: str = "hapi"
+    exomol_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.line_engine not in LINE_ENGINES:
@@ -361,6 +362,11 @@ class SpectroscopyConfig:
             raise ValueError(f"line_source must be one of {LINE_SOURCES}, got {self.line_source!r}")
         if self.line_source == "hitemp" and self.hitemp_dir is None:
             raise ValueError("hitemp_dir is required when line_source='hitemp'")
+        if self.line_source == "exomol":
+            if self.exomol_dir is None:
+                raise ValueError("exomol_dir is required when line_source='exomol'")
+            if self.line_engine != "fast":
+                raise ValueError("ExoMol lines need line_engine='fast'")
 
     @property
     def hitran_species(self) -> HitranSpecies:
@@ -409,6 +415,8 @@ class SpectroscopyConfig:
         if self.line_source == "hitemp":
             tmin, tmax = self.resolved_hitemp_temperature_range_k()
             name += f"_hitemp_{int(round(tmin))}_{int(round(tmax))}K"
+        elif self.line_source == "exomol":
+            name += "_exomol"
         return name
 
     def resolved_hitemp_parent_table_name(self, band: SpectralBandConfig) -> str:

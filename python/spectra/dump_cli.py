@@ -17,9 +17,13 @@ import xarray as xr
 
 from .atm_overview import (
     compute_mixture_overview_products,
+    add_exomol_arguments,
     line_source_options,
+    line_supported_species,
     parse_composition,
-    prepare_mixture_hitemp_tables,
+    prepare_mixture_local_tables,
+    uses_local_line_files,
+    validate_line_sources,
 )
 from .config import LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
 from .dataset_io import (
@@ -110,6 +114,7 @@ def _add_common_arguments(parser: argparse.ArgumentParser, *, include_path_lengt
     parser.add_argument("--refresh-hitran", action="store_true", help="Re-download HITRAN line tables even if cached.")
     parser.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files, e.g. 01_*_HITEMP2010.zip or 02_HITEMP2024.par.bz2. Species with files here use HITEMP lines; the rest use HITRAN. Filtered tables are cached under --hitran-dir/hitemp.")
     parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi", help="Line-by-line calculator: hapi (HAPI's per-line loop) or fast (vectorized, same results).")
+    add_exomol_arguments(parser)
     parser.add_argument("--broadening-composition", default=None, metavar="BROADENER:FRACTION,...", help="Line-broadening gas composition for molecular line calculations, for example air:0.8,self:0.2 or H2:0.85,He:0.15.")
     parser.add_argument("--filename", default=None, metavar="FILE", help="Use a specific CIA filename instead of resolving one from --pair.")
     parser.add_argument("--cia-filename", default=None, metavar="FILE", help="Optional CIA filename to include for molecular targets.")
@@ -149,6 +154,13 @@ def _selected_target(args: argparse.Namespace) -> tuple[str, object]:
     if args.composition:
         return "composition", args.composition
     return "species", args.species or "CO2"
+
+
+def _line_species_names(args: argparse.Namespace) -> list[str]:
+    kind, target = _selected_target(args)
+    if kind == "composition":
+        return [name for name, _ in line_supported_species(parse_composition(target))]
+    return [target] if kind == "species" else []
 
 
 def _selected_del_temperatures(args: argparse.Namespace) -> list[float]:
@@ -798,6 +810,8 @@ def _compute_composition_products(args: argparse.Namespace):
         line_engine=getattr(args, "line_engine", "hapi"),
         line_temperatures_k=getattr(args, "line_temperatures_k", None),
         hitemp_tables_ready=getattr(args, "hitemp_tables_ready", False),
+        exomol_dir=getattr(args, "exomol_dir", None),
+        line_sources=getattr(args, "line_sources", None),
     )
     return compute_mixture_overview_products(mixture_args, wn_range=args.wn_range)
 
@@ -943,16 +957,16 @@ def _stack_state_grid_datasets(
     return stacked
 
 
-def _prepare_hitemp_tables(args: argparse.Namespace, *, wn_ranges: list[tuple[float, float]], target_kind: str) -> None:
-    """Build the HITEMP tables once, before parallel workers reuse them."""
+def _prepare_local_tables(args: argparse.Namespace, *, wn_ranges: list[tuple[float, float]], target_kind: str) -> None:
+    """Build the HITEMP and ExoMol tables once, before parallel workers reuse them."""
     if target_kind == "composition":
-        prepare_mixture_hitemp_tables(args, wn_ranges)
+        prepare_mixture_local_tables(args, wn_ranges)
         return
     if target_kind != "species":
         return
     species_name = args.species or "CO2"
     options = line_source_options(args, species_name, temperature_k=args.line_temperatures_k[0])
-    if options.get("line_source") != "hitemp":
+    if "line_source" not in options:
         return
     for wn_range in wn_ranges:
         config = SpectroscopyConfig(
@@ -962,7 +976,7 @@ def _prepare_hitemp_tables(args: argparse.Namespace, *, wn_ranges: list[tuple[fl
             **options,
         )
         line_db = download_hitran_lines(config, build_band(_args_for_wn_range(args, wn_range)))
-        print(f"{species_name} lines: HITEMP table {line_db.cache_dir}")
+        print(f"{species_name} lines: {config.line_source.upper()} table {line_db.cache_dir}")
 
 
 def _compute_range_temperature_datasets(
@@ -976,11 +990,11 @@ def _compute_range_temperature_datasets(
     base_temperatures = [temperature_k for temperature_k, _ in state_pairs]
     pressure_bars = [pressure_bar for _, pressure_bar in state_pairs]
     del_temperatures = _selected_del_temperatures(args)
-    if getattr(args, "hitemp_dir", None) is not None:
+    if uses_local_line_files(args):
         temperatures = [base + delta for base in base_temperatures for delta in del_temperatures]
         args = argparse.Namespace(**vars(args))
         args.line_temperatures_k = tuple(temperatures)
-        _prepare_hitemp_tables(args, wn_ranges=wn_ranges, target_kind=target_kind)
+        _prepare_local_tables(args, wn_ranges=wn_ranges, target_kind=target_kind)
         args.hitemp_tables_ready = True
     tasks: list[tuple[str, argparse.Namespace]] = []
     for wn_range in wn_ranges:
@@ -1025,7 +1039,7 @@ def _compute_range_temperature_datasets(
 def build_parser() -> argparse.ArgumentParser:
     """Create the dump CLI parser."""
     parser = DumpArgumentParser(
-        description="Write spectroscopy NetCDF products from HITRAN line and CIA data.",
+        description="Write spectroscopy NetCDF products from HITRAN, HITEMP or ExoMol lines and CIA data.",
         formatter_class=HelpFormatter,
         epilog=dedent(
             """\
@@ -1082,6 +1096,7 @@ def main() -> None:
     _validate_single_selector(args, parser)
     _validate_state_grid(args, parser)
     _validate_hitemp_dir(args, parser)
+    validate_line_sources(args, parser, _line_species_names(args))
     if args.command == "xsection":
         wn_ranges = _selected_wn_ranges(args)
         target_kind, _ = _selected_target(args)

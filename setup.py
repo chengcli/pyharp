@@ -95,7 +95,7 @@ ext_module = cpp_extension.CppExtension(
 
 setup(
     package_dir={"pyharp": "python"},
-    install_requires=["hitran-api", "matplotlib", "netCDF4", "numpy", f"pydisort=={pydisort_version}", "scipy",
+    install_requires=["hitran-api", "matplotlib", "netCDF4", "numpy", "pandas", f"pydisort=={pydisort_version}", "scipy",
                       "xarray"],
     ext_modules=[ext_module],
     cmdclass={"build_ext": cpp_extension.BuildExtension},
