@@ -1,5 +1,6 @@
 """HITRAN CIA files whose chemical symbol spans several tokens (issue #161)."""
 
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -159,15 +160,38 @@ def test_find_cia_download_url_matches_the_whole_name(monkeypatch) -> None:
     assert find_cia_download_url("O2-CO2_2024.cia") == "https://hitran.org/data/CIA/main/O2-CO2_2024.cia"
 
 
-def test_find_cia_download_url_reports_an_unknown_file(monkeypatch) -> None:
-    monkeypatch.setattr("pyharp.spectra.hitran_cia_utils._download_text", lambda _: "")
-    with pytest.raises(FileNotFoundError, match="does not list H2-Xe_2011.cia"):
-        find_cia_download_url("H2-Xe_2011.cia")
+@pytest.mark.parametrize("filename", ["H2-Xe_2011.cia", "O2-CO2_2011.cia"])
+def test_find_cia_download_url_reports_an_unknown_file(monkeypatch, filename) -> None:
+    # The second name is part of a listed one.
+    html = '<a href="/data/CIA/alternate/CO2-CO2_2011.cia">CO2-CO2</a>'
+    monkeypatch.setattr("pyharp.spectra.hitran_cia_utils._download_text", lambda _: html)
+    with pytest.raises(FileNotFoundError, match=f"does not list {filename}"):
+        find_cia_download_url(filename)
 
 
 def test_interpolation_outside_the_file_temperatures_warns(tmp_path: Path) -> None:
     path = tmp_path / "CO2-He_2018.cia"
     path.write_text(" CO2-He 1.0 2.0 2 300.0 1e-44\n 1.0 2.0e-48\n 2.0 2.0e-48\n", encoding="utf-8")
     dataset = parse_cia_file(path, "CO2-He")
-    with pytest.warns(UserWarning, match="using its 300 K data at 1000 K"):
+    with pytest.warns(UserWarning, match="does not reach 1000 K at 1 of 1 grid points.*using its 300 K data"):
         assert dataset.interpolate_to_grid(1000.0, np.array([1.5])).tolist() == [2.0e-48]
+
+
+def test_a_band_with_fewer_temperatures_than_the_file_warns(tmp_path: Path) -> None:
+    path = tmp_path / "N2-H2_2024.cia"
+    blocks = ((1.0, 40.0, 1.0), (1.0, 400.0, 3.0), (10.0, 296.0, 5.0))  # first wavenumber, K, value
+    path.write_text(
+        "".join(f" N2-H2 {nu} {nu + 1} 2 {t} 1e-44\n {nu} {v}e-48\n {nu + 1} {v}e-48\n" for nu, t, v in blocks),
+        encoding="utf-8",
+    )
+    dataset = parse_cia_file(path, "N2-H2")
+    grid = np.array([1.5, 5.0, 10.5, 11.0])
+    with pytest.warns(UserWarning, match="100 K at 2 of 4 grid points, within 10.5-11 cm.*using its 296 K data") as caught:
+        values = dataset.interpolate_to_grid(100.0, grid)
+    assert len(caught) == 1
+    np.testing.assert_allclose(values, [1.0e-48 + 2.0e-48 * 60.0 / 360.0, 0.0, 5.0e-48, 5.0e-48])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dataset.interpolate_to_grid(100.0, grid[:2])
+        dataset.interpolate_to_grid(1000.0, grid[1:2])  # no data at this wavenumber
+        dataset.interpolate_to_grid(296.0, grid)

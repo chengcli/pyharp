@@ -9,9 +9,10 @@ from typing import Mapping
 import numpy as np
 
 from .hitemp_lines import DEFAULT_HITEMP_TEMPERATURE_RANGE_K
+from .molecules import HITRAN_MOLECULES, MOLECULE_IDS
 
-LINE_SOURCES = ("hitran", "hitemp")
-LINE_ENGINES = ("hapi", "fast")
+LINE_SOURCES = ("hitran", "hitemp", "exomol")
+LINE_ENGINES = ("hapi", "fast", "cpp")
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,10 @@ class SpectralBandConfig:
 
 @dataclass(frozen=True)
 class HitranSpecies:
-    """Resolved HITRAN metadata for one molecular species."""
+    """Resolved metadata for one molecular species.
+
+    A species found in ExoMol only has a made-up molecule id and no HITRAN isotopologues.
+    """
 
     name: str
     molecule_id: int
@@ -56,7 +60,12 @@ class HitranSpecies:
     @property
     def line_table_prefix(self) -> str:
         """Return the cache prefix used for the species line table."""
-        return f"{self.name.lower()}_lines"
+        return f"{self.name.lower().replace('+', '_p').replace('-', '_')}_lines"
+
+    @property
+    def in_hitran(self) -> bool:
+        """Return whether HITRAN has this species."""
+        return bool(self.isotopologue_ids)
 
     @property
     def cia_pair(self) -> str:
@@ -170,6 +179,21 @@ _HITRAN_SPECIES_BY_NAME: dict[str, HitranSpecies] = {
     ),
 }
 
+_HITRAN_SPECIES_BY_NAME = {
+    **{
+        name.upper(): HitranSpecies(
+            name=name,
+            molecule_id=molecule_id,
+            isotopologue_ids=tuple(range(1, HITRAN_MOLECULES.get(name, (0, 0))[1] + 1)),
+        )
+        for name, molecule_id in MOLECULE_IDS.items()
+    },
+    **_HITRAN_SPECIES_BY_NAME,
+}
+
+# HAPI's spellings of the ions.
+_SPECIES_ALIASES = {"NOP": "NO+", "H3P": "H3+"}
+
 _USER_BROADENER_CANONICAL_NAMES: dict[str, str] = {
     "AIR": "air",
     "SELF": "self",
@@ -251,8 +275,8 @@ def supported_hitran_cia_pairs() -> tuple[HitranCiaPair, ...]:
 
 
 def supported_hitran_species_names() -> tuple[str, ...]:
-    """Return the built-in HITRAN line-species names."""
-    return tuple(sorted(_HITRAN_SPECIES_BY_NAME))
+    """Return the names of all species with lines in HITRAN or ExoMol."""
+    return tuple(sorted(species.name for species in _HITRAN_SPECIES_BY_NAME.values()))
 
 
 def parse_broadening_composition(value: str | Mapping[str, float] | None) -> dict[str, float] | None:
@@ -324,12 +348,13 @@ def _canonical_broadener_name(name: object) -> str:
 
 
 def resolve_hitran_species(name: str) -> HitranSpecies:
-    """Resolve a supported HITRAN species by name."""
-    key = str(name).upper()
+    """Resolve a HITRAN or ExoMol species by name, ignoring case."""
+    key = str(name).strip().upper()
+    key = _SPECIES_ALIASES.get(key, key)
     try:
         return _HITRAN_SPECIES_BY_NAME[key]
     except KeyError as exc:
-        supported = ", ".join(sorted(_HITRAN_SPECIES_BY_NAME))
+        supported = ", ".join(supported_hitran_species_names())
         raise ValueError(f"Unsupported species {name!r}. Supported species: {supported}.") from exc
 
 
@@ -353,6 +378,7 @@ class SpectroscopyConfig:
     hitemp_dir: Path | None = None
     hitemp_temperatures_k: tuple[float, ...] | None = None
     line_engine: str = "hapi"
+    exomol_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.line_engine not in LINE_ENGINES:
@@ -361,6 +387,13 @@ class SpectroscopyConfig:
             raise ValueError(f"line_source must be one of {LINE_SOURCES}, got {self.line_source!r}")
         if self.line_source == "hitemp" and self.hitemp_dir is None:
             raise ValueError("hitemp_dir is required when line_source='hitemp'")
+        if self.line_source == "hitran" and not self.hitran_species.in_hitran:
+            raise ValueError(f"HITRAN has no {self.hitran_species.name} lines; use an ExoMol line list.")
+        if self.line_source == "exomol":
+            if self.exomol_dir is None:
+                raise ValueError("exomol_dir is required when line_source='exomol'")
+            if self.line_engine == "hapi":
+                raise ValueError("ExoMol lines need line_engine='fast' or 'cpp'")
 
     @property
     def hitran_species(self) -> HitranSpecies:
@@ -409,6 +442,8 @@ class SpectroscopyConfig:
         if self.line_source == "hitemp":
             tmin, tmax = self.resolved_hitemp_temperature_range_k()
             name += f"_hitemp_{int(round(tmin))}_{int(round(tmax))}K"
+        elif self.line_source == "exomol":
+            name += "_exomol"
         return name
 
     def resolved_hitemp_parent_table_name(self, band: SpectralBandConfig) -> str:

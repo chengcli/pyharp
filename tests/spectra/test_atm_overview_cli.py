@@ -117,7 +117,7 @@ def test_compute_mixture_overview_weights_h2o_continuum_by_h2o_fraction(monkeypa
     args = parser.parse_args(
         [
             "--composition",
-            "H2O:0.2,H2:0.8",
+            "H2:0.8,H2O:0.2",
             "--temperature-k",
             "300",
             "--pressure-bar",
@@ -168,6 +168,7 @@ def test_compute_mixture_overview_weights_h2o_continuum_by_h2o_fraction(monkeypa
     products = compute_mixture_overview_products(args, wn_range=(20.0, 22.0))
 
     continuum = next(source for source in products.secondary_sources if source.kind == "continuum")
+    assert [source.label for source in products.secondary_sources if source.kind == "self_cia"] == ["H2-H2"]
     # 0.2 x 10 at every grid point (the grid includes both endpoints)
     expected_sigma = np.full(len(products.spectrum.wavenumber_cm1), 2.0, dtype=np.float64)
     expected_attenuation = expected_sigma * products.spectrum.number_density_cm3 * 100.0

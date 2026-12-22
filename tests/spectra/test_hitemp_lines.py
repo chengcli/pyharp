@@ -1,13 +1,13 @@
+import argparse
 import bz2
 import json
+import os
 import zipfile
 
 import numpy as np
 import pytest
 
-import argparse
-
-from pyharp.spectra.atm_overview import line_source_options
+from pyharp.spectra.atm_overview import line_source_options, validate_hitemp_files, validate_line_sources
 from pyharp.spectra.config import SpectralBandConfig, SpectroscopyConfig
 from pyharp.spectra.hitemp_lines import (
     C2_CM_K,
@@ -17,6 +17,8 @@ from pyharp.spectra.hitemp_lines import (
     filter_temperatures_k,
     find_hitemp_files,
     has_hitemp_files,
+    hitemp_download_hint,
+    missing_h2o_files,
     max_line_strength,
     prepare_hitemp_table,
 )
@@ -191,6 +193,7 @@ def test_prepare_reuses_a_parent_whose_range_covers_the_request(tmp_path):
     write_par(hitemp_dir / "01_HITEMP2010.par", [par_line(1, "1", 150.0, 1e-20, 0.0)])
     prepare(tmp_path, hitemp_dir, temperature_range_k=(10.0, 2500.0))
     data_path = tmp_path / "cache" / "tab.data"
+    os.utime(data_path, ns=(10**18, 10**18))  # a rebuild within the clock step would keep the time
     mtime = data_path.stat().st_mtime_ns
     assert prepare(tmp_path, hitemp_dir, temperature_range_k=(10.0, 2000.0)) == 1
     assert data_path.stat().st_mtime_ns == mtime
@@ -239,6 +242,7 @@ def test_prepare_reads_zip_and_bz2_and_reuses_cache(tmp_path):
     (bz2_dir / "01_HITEMP2024.par.bz2").write_bytes(bz2.compress("".join(l + "\n" for l in lines).encode()))
     assert prepare(tmp_path, bz2_dir) == 2
     data_path = tmp_path / "cache" / "tab.data"
+    os.utime(data_path, ns=(10**18, 10**18))
     mtime = data_path.stat().st_mtime_ns
     assert prepare(tmp_path, bz2_dir) == 2
     assert data_path.stat().st_mtime_ns == mtime
@@ -337,17 +341,14 @@ def test_line_source_options_use_hitemp_only_for_species_with_files(tmp_path):
     assert line_source_options(fast, "NH3", temperature_k=300.0)["line_engine"] == "fast"
 
 
-def test_dump_cli_rejects_a_hitemp_dir_without_hitemp_files(tmp_path):
-    from pyharp.spectra.dump_cli import _validate_hitemp_dir, build_parser
+def test_dump_cli_rejects_a_hitemp_dir_without_hitemp_files(tmp_path, monkeypatch, capsys):
+    from pyharp.spectra.dump_cli import main
 
-    parser = build_parser()
-    (tmp_path / "empty").mkdir()
-    args = parser.parse_args(["xsection", "--species", "H2O", "--wn-range=1000,1100", "--hitemp-dir", str(tmp_path / "empty")])
+    argv = ["pyharp-dump", "xsection", "--species", "H2O", "--wn-range=1000,1100", "--hitemp-dir", str(tmp_path)]
+    monkeypatch.setattr("sys.argv", argv)
     with pytest.raises(SystemExit):
-        _validate_hitemp_dir(args, parser)
-
-    (tmp_path / "empty" / "01_00000-00050_HITEMP2010.zip").write_bytes(b"")
-    _validate_hitemp_dir(args, parser)
+        main()
+    assert "contains no HITEMP files" in capsys.readouterr().err
 
 
 def test_hitemp_parent_keeps_line_strong_at_unsampled_run_temperature(tmp_path):
@@ -498,3 +499,42 @@ def test_hitemp_parent_rebuilds_legacy_strength_pruned_cache_without_partition_s
     rebuilt = json.loads(header_path.read_text())["pyharp_hitemp"]
     assert rebuilt["strength_pruned"] is False
     assert rebuilt["min_line_strength"] == 1.0e-27
+
+
+def check_files(hitemp_dir, species, line_sources=None, wn_range=(100.0, 200.0)):
+    args = argparse.Namespace(hitemp_dir=hitemp_dir, exomol_dir=None, line_sources=line_sources, hitran_dir=hitemp_dir / "h")
+    validate_line_sources(args, argparse.ArgumentParser(), species)
+    validate_hitemp_files(args, argparse.ArgumentParser(), [wn_range])
+    return args.line_sources
+
+
+def test_missing_hitemp_files_are_named(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        check_files(tmp_path, ["CO", "HCN"])
+    error = capsys.readouterr().err
+    assert "contains no HITEMP files" in error and "05_HITEMP2019.par.bz2 from https://hitran.org/hitemp/" in error
+    (tmp_path / "02_HITEMP2024.par.bz2").touch()
+    assert check_files(tmp_path, ["CO2", "CO", "HCN"]) == {"CO2": "hitemp", "CO": "hitran", "HCN": "hitran"}
+    output = capsys.readouterr().out
+    assert output.count("using HITRAN lines") == 1 and output.startswith("CO: no HITEMP files")
+    check_files(tmp_path, ["CO"], {"CO": "hitran"})
+    assert capsys.readouterr().out == ""
+    for name, message in (("CO", "05_HITEMP2019.par.bz2"), ("HCN", "HITEMP has no HCN")):
+        with pytest.raises(SystemExit):
+            check_files(tmp_path, [name], {name: "hitemp"})
+        assert message in capsys.readouterr().err
+
+
+def test_missing_h2o_chunk_is_an_error(tmp_path, capsys):
+    for name in ("00000-00050", "00050-00150", "00250-00350"):
+        (tmp_path / f"01_{name}_HITEMP2010.zip").touch()
+    assert check_files(tmp_path, ["H2O"], wn_range=(20.0, 125.0)) == {"H2O": "hitemp"}
+    with pytest.raises(SystemExit):
+        check_files(tmp_path, ["H2O"], wn_range=(20.0, 126.0))  # the line wings reach the next file
+    error = capsys.readouterr().err
+    assert "01_00150-00250_HITEMP2010.zip" in error and "00250-00350" not in error
+    assert missing_h2o_files(tmp_path, [(40000.0, 41000.0)]) == []
+    assert "01_*_HITEMP2010.zip" in hitemp_download_hint("H2O")
+    (tmp_path / "unsplit").mkdir()
+    (tmp_path / "unsplit" / "01_HITEMP2010.par").touch()
+    assert missing_h2o_files(tmp_path / "unsplit", [(0.0, 30000.0)]) == []

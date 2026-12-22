@@ -42,6 +42,11 @@ class CiaBlock:
     binary_cross_section_cm5_molecule2: np.ndarray
 
 
+def _span(values: np.ndarray) -> str:
+    lowest, highest = values.min(), values.max()
+    return f"{lowest:g}" if lowest == highest else f"{lowest:g}-{highest:g}"
+
+
 @dataclass(frozen=True)
 class CiaDataset:
     """Temperature-dependent CIA data for one collisional pair."""
@@ -82,16 +87,22 @@ class CiaDataset:
     ) -> np.ndarray:
         """Interpolate CIA binary cross section in temperature and wavenumber.
 
-        Outside the temperatures of the file, the nearest one is used, with a warning.
+        The temperatures can differ between the bands of a file. Where they do not reach
+        ``temperature_k``, the nearest one is used, with one warning per call.
         """
         wavenumber_grid_cm1 = np.asarray(wavenumber_grid_cm1, dtype=np.float64)
         temperatures_k, spectra = self._spectra_by_temperature(wavenumber_grid_cm1)
-        lowest, highest = temperatures_k[0], temperatures_k[-1]
-        if not lowest <= temperature_k <= highest:
-            nearest = lowest if temperature_k < lowest else highest
+        covered = ~np.isnan(spectra)
+        lowest = np.where(covered, temperatures_k[:, None], np.inf).min(axis=0)
+        highest = np.where(covered, temperatures_k[:, None], -np.inf).max(axis=0)
+        outside = covered.any(axis=0) & ((temperature_k < lowest) | (temperature_k > highest))
+        if outside.any():
+            nearest = np.clip(temperature_k, lowest[outside], highest[outside])
+            wavenumbers = wavenumber_grid_cm1[outside]
             warnings.warn(
-                f"{self.pair} CIA: {self.source_path.name} covers {lowest:g}-{highest:g} K; "
-                f"using its {nearest:g} K data at {temperature_k:g} K.",
+                f"{self.pair} CIA: {self.source_path.name} does not reach {temperature_k:g} K at {wavenumbers.size} of "
+                f"{wavenumber_grid_cm1.size} grid points, within {_span(wavenumbers)} cm^-1; "
+                f"using its {_span(nearest)} K data there.",
                 stacklevel=2,
             )
         interpolated = np.zeros(wavenumber_grid_cm1.shape, dtype=np.float64)
@@ -131,14 +142,11 @@ def find_cia_download_url(filename: str) -> str:
     filename_lower = filename.lower()
     matches = [href for href in parser.hrefs if href.lower().rsplit("/", 1)[-1] == filename_lower]
     if not matches:
-        matches = [href for href in parser.hrefs if filename_lower in href.lower()]
-    if matches:
-        # Some filenames (CO2-CH4_2024.cia, N2-Ar_2024.cia) are listed under
-        # both the main and the alternate sets with different contents: take
-        # the main one.
-        main = [href for href in matches if "/main/" in href.lower()]
-        return urljoin(HITRAN_CIA_INDEX_URL, (main or matches)[0])
-    raise FileNotFoundError(f"{HITRAN_CIA_INDEX_URL} does not list {filename}.")
+        raise FileNotFoundError(f"{HITRAN_CIA_INDEX_URL} does not list {filename}.")
+    # Some filenames (CO2-CH4_2024.cia, N2-Ar_2024.cia) are listed under both the
+    # main and the alternate sets with different contents: take the main one.
+    main = [href for href in matches if "/main/" in href.lower()]
+    return urljoin(HITRAN_CIA_INDEX_URL, (main or matches)[0])
 
 
 def download_cia_file_by_name(

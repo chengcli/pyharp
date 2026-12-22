@@ -31,6 +31,23 @@ HITEMP_FILE_PATTERN = re.compile(
     r"^(?P<molec>\d{2})_(?:(?P<lo>\d+)-(?P<hi>\d+)_)?HITEMP(?P<year>\d{4})(?P<ext>\.zip|\.par\.bz2|\.par)$"
 )
 
+HITEMP_URL = "https://hitran.org/hitemp/"
+# The current file of each HITEMP molecule; H2O is split at the wavenumbers below.
+HITEMP_MOLECULES = {
+    "H2O": "01_*_HITEMP2010.zip",
+    "CO2": "02_HITEMP2024.par.bz2",
+    "N2O": "04_HITEMP2019.par.bz2",
+    "CO": "05_HITEMP2019.par.bz2",
+    "CH4": "06_HITEMP2020.par.bz2",
+    "NO": "08_HITEMP2019.par.bz2",
+    "NO2": "10_HITEMP2019.par.bz2",
+    "OH": "13_HITEMP2020.par.bz2",
+}
+_H2O_EDGES_CM1 = (
+    0, 50, 150, 250, 350, 500, 600, 700, 800, 900, 1000, 1150, 1300, 1500, 1750, 2000, 2250, 2500, 2750, 3000,
+    3250, 3500, 4150, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 11000, 30000,
+)
+
 PartitionSum = Callable[[int, int, float], float]
 
 
@@ -82,6 +99,27 @@ def has_hitemp_files(hitemp_dir: Path, molecule_id: int) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+def hitemp_download_hint(species_name: str) -> str:
+    """Say where to get the species' HITEMP file, which needs a HITRAN login and so is not downloaded here."""
+    if species_name not in HITEMP_MOLECULES:
+        return f"HITEMP has no {species_name}; it covers {', '.join(HITEMP_MOLECULES)}."
+    return (
+        f"Download {HITEMP_MOLECULES[species_name]} from {HITEMP_URL} (needs a free HITRAN login) "
+        "and keep the file name."
+    )
+
+
+def missing_h2o_files(hitemp_dir: Path, wn_ranges: Sequence[tuple[float, float]]) -> list[str]:
+    """Return the HITEMP2010 H2O files that overlap the ranges and are not in ``hitemp_dir``."""
+    present = [(item.wavenumber_min_cm1, item.wavenumber_max_cm1) for item in find_hitemp_files(hitemp_dir, 1)]
+    return [
+        f"01_{start:05d}-{stop:05d}_HITEMP2010.zip"
+        for start, stop in zip(_H2O_EDGES_CM1, _H2O_EDGES_CM1[1:])
+        if any(start < upper and stop > lower for lower, upper in wn_ranges)
+        and not any(lower <= start and stop <= upper for lower, upper in present)
+    ]
 
 
 def filter_temperatures_k(temperatures_k: Sequence[float]) -> np.ndarray:

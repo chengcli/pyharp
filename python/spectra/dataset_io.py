@@ -17,7 +17,7 @@ HDF5_USE_FILE_LOCKING_DISABLED = "FALSE"
 
 
 def clean_var_token(value: object) -> str:
-    token = "".join(char.lower() if char.isalnum() else "_" for char in str(value)).strip("_")
+    token = "".join(char.lower() if char.isalnum() else "_" for char in str(value).replace("+", "_p")).strip("_")
     return "_".join(part for part in token.split("_") if part)
 
 

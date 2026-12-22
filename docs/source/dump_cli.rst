@@ -3,8 +3,8 @@ pyharp-dump CLI
 
 ``pyharp-dump`` writes spectroscopy products as NetCDF files. It supports
 single-species molecular products, CIA pair products, and gas-mixture
-products built from HITRAN line data plus CIA data from either HITRAN or the
-legacy Orton/Xiz H2 tables.
+products built from HITRAN, HITEMP or ExoMol line data plus CIA data from
+either HITRAN or the legacy Orton/Xiz H2 tables.
 
 Basic Usage
 -----------
@@ -110,6 +110,23 @@ Shared Options
     Directory used for cached HITRAN line and CIA files. The default is
     ``hitran``.
 
+``--hitemp-dir path``
+    Directory of HITEMP files that you downloaded. See `Line Sources`_.
+
+``--exomol-dir path``
+    Directory of ExoMol files. Missing files are downloaded into it. See
+    `Line Sources`_.
+
+``--line-source SPECIES:SOURCE,...``
+    Line source per species: ``hitran``, ``hitemp`` or ``exomol``, for example
+    ``H2O:exomol,CH4:hitemp``.
+
+``--line-engine {hapi,fast,cpp}``
+    Calculator for HITRAN and HITEMP lines. ``hapi`` is the default. ``fast``
+    (numpy) and ``cpp`` (compiled) use the same line model and run faster;
+    ``cpp`` is the fastest. ``pyharp-dump`` always uses ``cpp`` for
+    ExoMol lines.
+
 ``--cia-dir path``
     Directory used for alternate CIA tables when ``--cia-model`` is ``xiz``
     or ``orton``. The default is ``orton_xiz_cia``.
@@ -134,8 +151,10 @@ Shared Options
 Target Selection
 ----------------
 
-Use ``--species`` for HITRAN line species such as ``CH4``, ``CO2``, ``H2``,
-``H2O``, ``H2S``, ``N2``, and ``NH3``.
+Use ``--species`` for any molecule of HITRAN or ExoMol, such as ``H2O``,
+``CO2``, ``CH4``, ``HCN`` or ``TiO``. Ions are written with their charge, such
+as ``H3+``. Molecules that HITRAN lacks use ExoMol lines. Variable names in the
+output write ``+`` as ``_p``, for example ``sigma_line_h3_p``.
 
 Use ``--pair`` for CIA pairs such as ``H2-H2`` and ``H2-He``.
 
@@ -156,6 +175,88 @@ Use ``--composition`` for gas mixtures:
 
    --composition H2:0.9,He:0.1,CH4:0.004,H2O:0.002,NH3:0.0003
 
+Line Sources
+------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 36 50
+
+   * - Source
+     - Molecules
+     - Files
+   * - HITRAN
+     - 61
+     - Downloaded automatically into ``--hitran-dir``. The default source.
+   * - HITEMP
+     - H2O, CO2, N2O, CO, CH4, NO, NO2, OH
+     - Download them yourself; pass ``--hitemp-dir``.
+   * - ExoMol
+     - 103, such as TiO, VO, FeH, SiO and H3+
+     - Downloaded automatically into ``--exomol-dir``.
+
+The source of each species is chosen as follows:
+
+#. The ``--line-source`` entry of the species, if there is one.
+#. HITEMP or ExoMol, if ``--hitemp-dir`` or ``--exomol-dir`` has files for it.
+   If both do, pyharp stops and asks for ``--line-source``.
+#. ExoMol, if HITRAN lacks the molecule, or if it is the only species requested
+   and ``--exomol-dir`` is given.
+#. HITRAN otherwise.
+
+HITEMP
+~~~~~~
+
+HITEMP files need a free HITRAN login, so pyharp does not download them. Get
+them from https://hitran.org/hitemp/ and keep their names, such as
+``02_HITEMP2024.par.bz2`` or ``01_00000-00050_HITEMP2010.zip``. Files may stay
+compressed and may be in subdirectories.
+
+.. code-block:: bash
+
+   pyharp-dump xsection --species CO2 --hitemp-dir hitemp --line-engine cpp \
+       --temperature-k 1000 --pressure-bar 1 --wn-range=2000,2500
+
+If files are missing, pyharp names the file to download. A species without
+files uses HITRAN lines and a message says so. H2O comes in 34 files by
+wavenumber; if one that the range needs is missing, pyharp stops. Filtered
+tables are cached under ``--hitran-dir`` in ``hitemp`` and can take tens of GB.
+
+ExoMol
+~~~~~~
+
+.. code-block:: bash
+
+   pyharp-dump xsection --species TiO --temperature-k 2000 --pressure-bar 1 --wn-range=14000,14020
+   pyharp-dump xsection --species H2O --exomol-dir exomol --temperature-k 1000 --pressure-bar 1 --wn-range=1000,1100
+   pyharp-dump xsection --composition H2:0.9,He:0.09,H2O:0.01 --exomol-dir exomol --line-source H2O:exomol \
+       --temperature-k 1000 --pressure-bar 1 --wn-range=1000,1100
+
+pyharp downloads the line list that ExoMol recommends, for isotopologues above
+5% natural abundance, and only the wavenumbers the run needs. Later runs add the
+files they lack, and interrupted downloads resume. Without ``--exomol-dir`` the
+files go to ``exomol_lists`` under ``--hitran-dir``. Each species gets a
+subdirectory.
+
+Downloads above 1 GB ask for confirmation. Some lists are very large: H2O
+POKAZATEL is about 50 GB in all. Batch jobs cannot answer the question, so
+download large lists first by running the command in a terminal, or answer it
+in the script with ``echo y | pyharp-dump ...``.
+
+You can also put files into the directory yourself, with their original names:
+``.states``, ``.trans``, ``.pf``, ``.def`` and ``.broad``. Then only the
+isotopologues present are included.
+
+The transition files are read once for all ranges, temperatures and pressures.
+All lines are summed and no line table is written. ``pyharp-plot`` with
+``--composition`` does write a table under ``--hitran-dir``, because it draws
+single lines; it prints the expected size first.
+
+pyharp warns if the ``.pf`` partition function differs by more than 5% from the
+sum over the ``.states`` file. Line strengths scale with its inverse, so check
+the data on the ExoMol page of the molecule. LiH+ cannot be used yet, because
+ExoMol has no ``.pf`` file for it.
+
 Broadening Behavior
 -------------------
 
@@ -164,9 +265,22 @@ products, pyharp defaults to ``self`` broadening. For mixture workflows,
 pyharp defaults to the mixture composition itself as the requested line
 broadening composition.
 
-If a requested foreign broadener is not available in the HITRAN table for the
+If a requested foreign broadener is not available in the line data of the
 active absorber, pyharp falls back to ``air`` for that fraction and prints the
 effective broadening summary.
+
+Many ExoMol molecules have no measured air or self widths. pyharp then uses the
+default of the ``.def`` file. If that is empty too, air and self widths stand in
+for each other, and with neither it uses 0.07 cm\ :sup:`-1`/bar with a
+temperature exponent of 0.5. The printed summary says which was used. Check it
+at high pressure, where line widths matter most. For HF, for example, the
+default is 0.071 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
+0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
+have no self widths, and the air widths used instead (0.048 to 0.067) are far
+above the HITRAN self width of 0.0025.
+
+For molecules such as H2O, H2S and NH3, some ExoMol files list widths by J and
+K. pyharp uses their mean over K for each J.
 
 H2O MT_CKD continuum components
 -------------------------------
@@ -198,7 +312,7 @@ section multiplied by the H2O number density. In other words, ``self`` and
 ``foreign`` describe the collision partner of an absorbing H2O molecule; they
 are not two additional atmospheric species.
 
-The ``--broadening-composition`` option controls HITRAN line broadening only.
+The ``--broadening-composition`` option controls line broadening only.
 It does not pre-weight these continuum fields. For a single-species
 ``--species H2O`` calculation, the diagnostic ``sigma_total`` corresponds to
 pure H2O. For ``--composition``, ``sigma_total`` is evaluated using the

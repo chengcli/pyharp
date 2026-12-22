@@ -93,6 +93,32 @@ pyharp-dump xsection --pair H2-H2 --cia-model xiz --h2-state eq --temperature-k 
 pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
+To use ExoMol lines, pass a directory for the files. Each species gets a subdirectory;
+without `--exomol-dir` the files go to `exomol_lists` under `--hitran-dir`:
+
+```bash
+pyharp-dump xsection --species CO --exomol-dir exomol --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
+```
+
+`--species` and `--composition` take any molecule of HITRAN or ExoMol, for example
+`TiO`, `HCN` or `H3+`; molecules that HITRAN lacks always use ExoMol lines.
+Files missing from the directory are downloaded: the line list ExoMol recommends, for
+isotopologues above 5% abundance and the requested wavenumbers only. Above 1 GB the
+command asks first. You can also put files there yourself, with their original names;
+then only the isotopologues present are included. The files are read once for all
+ranges, temperatures and pressures, and no line table is written, so billion-line
+lists such as H2O POKAZATEL work too. In a `--composition`, species without files keep
+HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
+option if a species has both HITEMP and ExoMol files. `pyharp-plot` with `--composition`
+takes these options too, but it draws single lines and so writes a line table.
+
+HITEMP files need a free HITRAN login, so download them yourself from
+<https://hitran.org/hitemp/> and pass their directory with `--hitemp-dir`; if a file is
+missing, the command names it.
+
+For HITRAN and HITEMP lines, `--line-engine` picks the calculator: `hapi` (the
+default), or `fast` (numpy) and `cpp` (compiled), which reproduce its results faster.
+
 Use repeated `--wn-range=min,max` values to write one NetCDF file per band.
 When you also pass `--output`, pyharp appends `_<wnmin>_<wnmax>` to the
 requested stem for each generated file.
@@ -175,7 +201,8 @@ other pair of the HITRAN CIA main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, 
 `--composition` adds the CIA of every one of these pairs whose two species are in the
 mixture, always with equilibrium H2 for `H2-CH4`. Outside the temperatures of a file the
 nearest one is used, with a warning. Some files cover little: `CO2-He` and `N2-He` only
-300 K, `CO2-H2O` 296 K, `O2-CO2` 293 and 296 K, `H2-H` 1000-2500 K, `He-H` 1500-10000 K.
+300 K, `CO2-H2O` 296 K, `O2-CO2` 293 and 296 K, `H2-H` 1000-2500 K, `He-H` 1500-10000 K. In some files, single bands
+cover fewer temperatures than the file; the warning gives the wavenumbers concerned.
 
 `pyharp.spectra` does not provide a fixed reference-column radiative-transfer
 experiment. Use the core Pyharp radiative-transfer APIs for column RT
