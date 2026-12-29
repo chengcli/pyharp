@@ -31,6 +31,7 @@ from .hitemp_lines import derive_hitemp_table, prepare_hitemp_table
 from .hitran_cia_utils import load_cia_dataset
 from .line_kernel import LINE_DTYPE, load_line_table, volume_concentration_cm3, voigt_cross_section, voigt_cross_section_cpp
 from .molecules import abundance, molecular_mass
+from .pyexocross_lines import pyexocross_cross_sections
 from .utils import build_band_from_range
 
 
@@ -340,6 +341,8 @@ class StreamedLineProvider:
     pressure_pa: float
     sigma_cm2_molecule: np.ndarray
     summary: str
+    # Whether H2O lines have the 25 cm^-1 pedestal removed, as the MT_CKD continuum expects.
+    fits_mt_ckd: bool = True
 
     def broadening_summary(self) -> str:
         return self.summary
@@ -687,6 +690,10 @@ def stream_exomol_lines(
         available=tuple(set.intersection(*(set(table) for table, _ in widths))),
     )
     notes = dict.fromkeys(note for _, items in widths for note in items if note.partition(":")[0] in {*requested, *diluent})
+    use_pyexocross = config.exomol_engine == "pyexocross"
+    if use_pyexocross:  # it reads the .broad files by its own rules, so only notes on absent files hold
+        listed = set.intersection(*(set(item.broadening) for item in line_lists))
+        notes = [note for note in notes if note.partition(":")[0] not in listed]
     summary = "; ".join([_broadening_text(requested, diluent, fallbacks), *notes])
 
     grids = [band.grid() for band in bands]
@@ -699,26 +706,44 @@ def stream_exomol_lines(
         if done * 10 // total > (done - 1) * 10 // total:
             print(f"{name} lines: read {done} of {total} ExoMol transition files", flush=True)
 
-    result = stream_cross_sections(
-        line_lists,
-        grid,
-        [(temperature_k, pressure_pa / 101_325.0) for temperature_k, pressure_pa in states],
-        molecule_id=config.molecule_id,
-        diluent=diluent,
-        abundance=abundance,
-        molecular_mass=molecular_mass,
-        boltzmann_cgs=hapi.cBolts,
-        speed_of_light_cgs=hapi.cc,
-        wing_cm1=LINE_WING_CM1,
-        intensity_threshold=config.min_line_strength,
-        subtract_wing_pedestal=name == "H2O",
-        workers=workers,
-        progress=progress,
-    )
-    for warning in result.warnings:
-        print(f"{name} lines: {warning}")
-    if result.transitions_used == 0:
-        raise RuntimeError(f"No ExoMol lines for {name} near the requested wavenumbers in {config.exomol_dir}.")
+    states_atm = [(temperature_k, pressure_pa / 101_325.0) for temperature_k, pressure_pa in states]
+    no_lines = f"No ExoMol lines for {name} near the requested wavenumbers in {config.exomol_dir}."
+    if use_pyexocross:
+        cross_section = np.zeros((len(states), grid.size))
+        for band_grid in grids:  # each is regular, but their union may not be
+            print(f"{name} lines: PyExoCross, {band_grid[0]:g}-{band_grid[-1]:g} cm^-1", flush=True)
+            cross_section[:, np.searchsorted(grid, band_grid)] = pyexocross_cross_sections(
+                line_lists, band_grid, states_atm, species_name=name, molecule_id=config.molecule_id, diluent=diluent,
+                abundance=abundance, wing_cm1=LINE_WING_CM1, intensity_threshold=config.min_line_strength, workers=workers,
+            )
+        if not cross_section.any():
+            raise RuntimeError(no_lines)
+        summary += "; line cross sections from PyExoCross"
+        if name == "H2O":
+            print("H2O lines: PyExoCross keeps the 25 cm^-1 pedestal of each line, so the MT_CKD continuum is left out", flush=True)
+            summary += ", with the 25 cm^-1 pedestal and without MT_CKD"
+    else:
+        result = stream_cross_sections(
+            line_lists,
+            grid,
+            states_atm,
+            molecule_id=config.molecule_id,
+            diluent=diluent,
+            abundance=abundance,
+            molecular_mass=molecular_mass,
+            boltzmann_cgs=hapi.cBolts,
+            speed_of_light_cgs=hapi.cc,
+            wing_cm1=LINE_WING_CM1,
+            intensity_threshold=config.min_line_strength,
+            subtract_wing_pedestal=name == "H2O",
+            workers=workers,
+            progress=progress,
+        )
+        for warning in result.warnings:
+            print(f"{name} lines: {warning}")
+        if result.transitions_used == 0:
+            raise RuntimeError(no_lines)
+        cross_section = result.cross_section
     return [
         [
             StreamedLineProvider(
@@ -728,8 +753,9 @@ def stream_exomol_lines(
                 pressure_pa=pressure_pa,
                 sigma_cm2_molecule=sigma[np.searchsorted(grid, band_grid)],
                 summary=summary,
+                fits_mt_ckd=not use_pyexocross,
             )
-            for (temperature_k, pressure_pa), sigma in zip(states, result.cross_section)
+            for (temperature_k, pressure_pa), sigma in zip(states, cross_section)
         ]
         for band, band_grid in zip(bands, grids)
     ]

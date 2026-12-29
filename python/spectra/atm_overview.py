@@ -23,6 +23,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 
 from .config import (
+    EXOMOL_ENGINES,
     LINE_ENGINES,
     LINE_SOURCES,
     SpectroscopyConfig,
@@ -61,6 +62,7 @@ from .hitran_molecule_utils import (
 )
 from .hitran_molecule_utils import selected_pressure_bars as _selected_pressure_bars
 from .hitran_molecule_utils import selected_temperatures as _selected_temperatures
+from .pyexocross_lines import import_pyexocross
 from .molecules import EXOMOL_ISOTOPOLOGUES
 from .mt_ckd_h2o import compute_mt_ckd_h2o_continuum_components
 from .utils import build_band_from_range, default_hitran_dir, parse_wn_range, process_pool_context
@@ -154,6 +156,7 @@ def _build_species_config(
     line_engine: str = "hapi",
     exomol_dir: Path | None = None,
     min_line_strength: float = 1.0e-27,
+    exomol_engine: str = EXOMOL_ENGINES[0],
 ) -> SpectroscopyConfig:
     return SpectroscopyConfig(
         output_path=Path("output") / "unused.nc",
@@ -166,6 +169,7 @@ def _build_species_config(
         hitemp_temperatures_k=hitemp_temperatures_k,
         line_engine=line_engine,
         exomol_dir=exomol_dir,
+        exomol_engine=exomol_engine,
         min_line_strength=min_line_strength,
     )
 
@@ -297,7 +301,10 @@ def line_source_options(args: argparse.Namespace, species_name: str, *, temperat
     if source == "exomol":
         # HAPI cannot read ExoMol lines. Many weak lines can add up, so none are dropped.
         engine = "cpp" if line_engine == "hapi" else line_engine
-        return {**options, "line_engine": engine, "exomol_dir": Path(args.exomol_dir), "min_line_strength": 0.0}
+        return {
+            **options, "line_engine": engine, "exomol_dir": Path(args.exomol_dir), "min_line_strength": 0.0,
+            "exomol_engine": getattr(args, "exomol_engine", EXOMOL_ENGINES[0]),
+        }
     return {
         **options,
         "hitemp_dir": Path(args.hitemp_dir),
@@ -373,6 +380,10 @@ def prepare_line_sources(
     wn_ranges = list(wn_ranges)
     validate_line_sources(args, parser, species_names)
     validate_hitemp_files(args, parser, wn_ranges)
+    if getattr(args, "exomol_engine", None) == "pyexocross" and any(
+        line_source_options(args, name, temperature_k=296.0).get("line_source") == "exomol" for name in species_names
+    ):
+        import_pyexocross()  # fail before a long download
     download_exomol_species(args, parser, wn_ranges)
 
 
@@ -465,7 +476,8 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
 
     secondary_sources: list[MixtureSecondarySource] = []
 
-    if "H2O" in composition:
+    h2o_lines = getattr(args, "line_providers", {}).get("H2O")
+    if "H2O" in composition and getattr(h2o_lines, "fits_mt_ckd", True):
         h2o_fraction = composition["H2O"]
         foreign_vmr = max(0.0, 1.0 - float(h2o_fraction))
         # MT_CKD returns an H2O absorption coefficient per water molecule, so

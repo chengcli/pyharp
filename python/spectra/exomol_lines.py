@@ -6,7 +6,8 @@ as ``12C-16O``. ``<iso>__<broadener>.broad`` files give pressure broadening. The
 file supplies the default broadening and the wavenumber limit of the list.
 
 ExoMol differs from HITRAN in ways handled here: intensities are for a pure isotopologue
-and are scaled by the HITRAN abundance, and widths are per bar and are converted to per atm.
+and are scaled by the HITRAN abundance, and widths are per atm: the 2024 ExoMol release (Tennyson
+et al. 2024) defines them so, and the CO air widths equal those of HITRAN. The ``.def`` files still say per bar.
 """
 
 from __future__ import annotations
@@ -28,9 +29,8 @@ from .molecules import EXOMOL_ISOTOPOLOGUES
 
 
 SPEED_OF_LIGHT_CM_S = 2.99792458e10
-BAR_PER_ATM = 1.01325
 _TRANS_CHUNK_ROWS = 2_000_000
-_TABLE_VERSION = 2
+_TABLE_VERSION = 3
 # The value ExoMol gives most molecules without measured widths, for .def files that say None.
 _GENERIC_BROADENING = {"gamma": 0.07, "n": 0.5}
 
@@ -185,7 +185,7 @@ def read_partition_function(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass(frozen=True)
 class Broadening:
-    """Lorentz half width (cm^-1/bar at 296 K) and temperature exponent as a function of rotation.
+    """Lorentz half width (cm^-1/atm at 296 K) and temperature exponent as a function of rotation.
 
     Values depend on the lower J, with refinements for given (lower, upper) J pairs, or on
     m = -J_lower (P), J_lower (Q), J_lower + 1 (R). Beyond the table the nearest value is used.
@@ -309,7 +309,7 @@ def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], 
         result[key] = Broadening(
             np.zeros(1), np.array([defaults["gamma"]]), np.array([defaults["n"]]), np.empty((0, 4))
         )
-        notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/bar, n={defaults['n']:g}")
+        notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/atm, n={defaults['n']:g}")
     return result, notes
 
 
@@ -495,7 +495,7 @@ def _convert_transitions(
     )
     for key, table in widths.items():
         gamma, n = table.evaluate(j[lower_id], j[upper_id])
-        lines[f"gamma_{key}"] = gamma * BAR_PER_ATM
+        lines[f"gamma_{key}"] = gamma
         lines[f"n_{key}"] = n
     return lines
 

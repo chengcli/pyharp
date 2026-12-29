@@ -193,7 +193,7 @@ def _plan_new_species(
         if not transitions:
             ends[stem] = float(definition["dataset"]["transitions"]["max_wavenumber"])
             continue
-        names = [f"{stem}.def", f"{stem}.pf", *transitions]
+        names = [f"{stem}.def", f"{stem}.def.json", f"{stem}.pf", *transitions]
         # The states file marks a line list as present, so it comes last.
         files += _sized(_directory_url(species_name, iso), folder, [f"{iso}__{key}.broad" for key in _BROADENERS], required=False)
         files += _sized(url, folder, [*names, f"{stem}.states.bz2"], required=True)
@@ -248,7 +248,7 @@ class _Progress:
 def _fetch(file: RemoteFile, progress: _Progress, stop: threading.Event) -> None:
     """Download one file, resuming a partial one, and give it its name only when complete."""
     part = file.part
-    for old in file.path.parent.glob(f"{glob.escape(file.path.name)}.*.part"):
+    for old in file.path.parent.glob(f"{glob.escape(file.path.name)}.????????.part"):  # not those of X.def.json for X.def
         if old != part:  # of a version that ExoMol has replaced
             old.unlink()
     for attempt in range(_ATTEMPTS):

@@ -26,7 +26,7 @@ from .atm_overview import (
     uses_local_line_files,
     prepare_line_sources,
 )
-from .config import LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
+from .config import EXOMOL_ENGINES, LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
 from .dataset_io import (
     DEFAULT_NETCDF_ENGINE,
     WAVENUMBER_ATTRS,
@@ -113,8 +113,9 @@ def _add_common_arguments(parser: argparse.ArgumentParser, *, include_path_lengt
     parser.add_argument("--resolution", type=float, default=1.0, metavar="CM^-1", help="Wavenumber grid spacing in cm^-1.")
     parser.add_argument("--refresh-hitran", action="store_true", help="Re-download HITRAN line tables even if cached.")
     parser.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files, e.g. 01_*_HITEMP2010.zip or 02_HITEMP2024.par.bz2. They need a HITRAN login, so they are not downloaded for you. Species with files here use HITEMP lines; the rest use HITRAN. Filtered tables are cached under --hitran-dir/hitemp.")
-    parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi", help="Line-by-line calculator: hapi (HAPI's per-line loop), fast (vectorized, same results) or cpp (compiled, same results, fastest). ExoMol lines always use cpp.")
+    parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi", help="Line-by-line calculator: hapi (HAPI's per-line loop), fast (vectorized, same results) or cpp (compiled, same results, fastest). ExoMol lines use --exomol-engine.")
     add_exomol_arguments(parser)
+    parser.add_argument("--exomol-engine", choices=EXOMOL_ENGINES, default=EXOMOL_ENGINES[0], help="Calculator for ExoMol lines: pyexocross (the PyExoCross package of the ExoMol group, installed separately) or cpp (pyharp's compiled kernel). With pyexocross, H2O lines keep their value at the 25 cm^-1 cutoff and no MT_CKD continuum is written.")
     parser.add_argument("--broadening-composition", default=None, metavar="BROADENER:FRACTION,...", help="Line-broadening gas composition for molecular line calculations, for example air:0.8,self:0.2 or H2:0.85,He:0.15.")
     parser.add_argument("--filename", default=None, metavar="FILE", help="Use a specific CIA filename instead of resolving one from --pair.")
     parser.add_argument("--cia-filename", default=None, metavar="FILE", help="Optional CIA filename to include for molecular targets.")
@@ -696,7 +697,7 @@ def _compute_species_xsection(args: argparse.Namespace):
     grid = band.grid()
     cia_cross_section_cm2_molecule = None
     secondary_component: dict[str, object] | None = None
-    if cia_dataset is None:
+    if cia_dataset is None and getattr(line_provider, "fits_mt_ckd", True):
         cia_dataset, cia_cross_section_cm2_molecule = _resolve_continuum_sources(
             config=config,
             wavenumber_grid_cm1=grid,
@@ -979,7 +980,7 @@ def _stream_exomol_lines(args: argparse.Namespace, *, wn_ranges: list[tuple[floa
         broadening = parse_broadening_composition(parse_composition(args.composition))
     species_names = _line_species_names(args)
     # The continuum is added after the lines; do not find its file missing after a long pass.
-    if "H2O" in species_names and (args.composition or not (args.cia_pair or args.cia_filename)):
+    if "H2O" in species_names and args.exomol_engine == "cpp" and (args.composition or not (args.cia_pair or args.cia_filename)):
         require_mt_ckd_h2o_data()
     return stream_exomol_species(
         args, species_names, broadening_composition=broadening, wn_ranges=wn_ranges,

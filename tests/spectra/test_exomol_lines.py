@@ -68,7 +68,7 @@ def write_line_list(root, iso="12C-16O", trans=TRANS, name="Test", trans_suffix=
 def config_for(tmp_path, exomol_dir, **overrides):
     options = dict(
         output_path=tmp_path / "out.nc", hitran_cache_dir=tmp_path / "cache", species_name="CO",
-        line_source="exomol", line_engine="fast", exomol_dir=exomol_dir, broadening_composition="H2:1",
+        line_source="exomol", line_engine="fast", exomol_dir=exomol_dir, exomol_engine="cpp", broadening_composition="H2:1",
     )
     return SpectroscopyConfig(**{**options, **overrides})
 
@@ -125,7 +125,7 @@ def test_natural_abundance_counts_equivalent_arrangements():
 def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, species, iso, variable):
     write_line_list(tmp_path / "db", iso=iso)
     grid = ["--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
-    db = ["--exomol-dir", str(tmp_path / "db")]
+    db = ["--exomol-dir", str(tmp_path / "db"), "--exomol-engine", "cpp"]
     monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", "--species", species.lower(), *db, *grid, "--output", str(tmp_path / "a.nc")])
     main()
     alone = xr.load_dataset(tmp_path / "a.nc")
@@ -162,10 +162,10 @@ def test_table_holds_hitran_style_lines(tmp_path):
     c2, nu = 1.4387769, 2147.081
     expected = 0.986544 * 3 * 12.0 / (8 * np.pi * 2.99792458e10 * nu**2 * 0.36 * 296) * (1 - np.exp(-c2 * nu / 296))
     assert lines["sw"][0] == pytest.approx(expected, rel=1e-5)
-    # J" = 0; J" = 1 without a pair record; J" = 1, J' = 2 with one. Widths go from per bar to per atm.
-    np.testing.assert_allclose(lines["gamma_h2"], np.array([0.08, 0.07, 0.09]) * 1.01325)
+    # J" = 0; J" = 1 without a pair record; J" = 1, J' = 2 with one.
+    np.testing.assert_allclose(lines["gamma_h2"], np.array([0.08, 0.07, 0.09]))
     np.testing.assert_allclose(lines["n_h2"], [0.6, 0.5, 0.7])
-    np.testing.assert_allclose(lines["gamma_self"], 0.07 * 1.01325)
+    np.testing.assert_allclose(lines["gamma_self"], 0.07)
     assert metadata["broadeners"] == ["air", "h2", "self"]
 
 
@@ -423,7 +423,7 @@ def test_dump_streams_and_matches_the_table(tmp_path, monkeypatch, capsys, comma
         if engine == "fast":  # the reference: a line table and the numpy engine
             monkeypatch.setattr("pyharp.spectra.dump_cli.stream_exomol_species", lambda *args, **kwargs: {})
         monkeypatch.setattr("sys.argv", [
-            "pyharp-dump", command, *target, "--exomol-dir", str(tmp_path / "db"), *(["--line-engine", "fast"] if engine == "fast" else []),
+            "pyharp-dump", command, *target, "--exomol-engine", "cpp", "--exomol-dir", str(tmp_path / "db"), *(["--line-engine", "fast"] if engine == "fast" else []),
             "--hitran-dir", str(tmp_path / engine), "--output", str(tmp_path / f"{engine}.nc"), "--resolution", "0.1",
             "--temperature-k", "300,900", "--pressure-bar", "1,0.01", "--del-temperature-k=-20,0,20",
             "--broadening-composition", "H2:0.8,He:0.2", *(f"--wn-range={lo},{hi}" for lo, hi in ranges),
@@ -467,7 +467,7 @@ def test_dump_reports_a_missing_continuum_file_before_streaming(tmp_path, monkey
     monkeypatch.setattr("pyharp.spectra.mt_ckd_h2o.default_mt_ckd_h2o_data_path", lambda: tmp_path / "none.nc")
     monkeypatch.setattr(exomol_stream, "iter_text_blocks", lambda *args: pytest.fail("streamed"))
     monkeypatch.setattr("sys.argv", [
-        "pyharp-dump", "xsection", "--species", "H2O", "--exomol-dir", str(tmp_path / "db"),
+        "pyharp-dump", "xsection", "--species", "H2O", "--exomol-engine", "cpp", "--exomol-dir", str(tmp_path / "db"),
         "--hitran-dir", str(tmp_path / "h"), "--wn-range=2100,2200",
     ])
     with pytest.raises(FileNotFoundError, match="MT_CKD_H2O"):

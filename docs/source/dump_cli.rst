@@ -124,8 +124,11 @@ Shared Options
 ``--line-engine {hapi,fast,cpp}``
     Calculator for HITRAN and HITEMP lines. ``hapi`` is the default. ``fast``
     (numpy) and ``cpp`` (compiled) use the same line model and run faster;
-    ``cpp`` is the fastest. ``pyharp-dump`` always uses ``cpp`` for
-    ExoMol lines.
+    ``cpp`` is the fastest. ExoMol lines use ``--exomol-engine``.
+
+``--exomol-engine {pyexocross,cpp}``
+    Calculator for ExoMol lines. ``pyexocross`` is the default and is installed
+    separately. See `ExoMol`_.
 
 ``--cia-dir path``
     Directory used for alternate CIA tables when ``--cia-model`` is ``xiz``
@@ -225,6 +228,17 @@ tables are cached under ``--hitran-dir`` in ``hitemp`` and can take tens of GB.
 ExoMol
 ~~~~~~
 
+ExoMol lines are computed by `PyExoCross <https://github.com/ExoMol/PyExoCross>`_, a
+package of the ExoMol group. It is not installed with pyharp, so install it first:
+
+.. code-block:: bash
+
+   pip install "pyharp[exomol]"
+
+or, if pyharp is already installed, ``pip install pyexocross beautifulsoup4``. It needs
+Python 3.12 or older and has a GPL-3.0 license. HITRAN and HITEMP lines do not need it.
+Then ask for ExoMol lines:
+
 .. code-block:: bash
 
    pyharp-dump xsection --species TiO --temperature-k 2000 --pressure-bar 1 --wn-range=14000,14020
@@ -244,18 +258,25 @@ download large lists first by running the command in a terminal, or answer it
 in the script with ``echo y | pyharp-dump ...``.
 
 You can also put files into the directory yourself, with their original names:
-``.states``, ``.trans``, ``.pf``, ``.def`` and ``.broad``. Then only the
+``.states``, ``.trans``, ``.pf``, ``.def`` or ``.def.json``, and ``.broad``. Then only the
 isotopologues present are included.
 
-The transition files are read once for all ranges, temperatures and pressures.
 All lines are summed and no line table is written. ``pyharp-plot`` with
 ``--composition`` does write a table under ``--hitran-dir``, because it draws
 single lines; it prints the expected size first.
 
-pyharp warns if the ``.pf`` partition function differs by more than 5% from the
+With ``--exomol-engine cpp``, pyharp warns if the ``.pf`` partition function differs by more than 5% from the
 sum over the ``.states`` file. Line strengths scale with its inverse, so check
 the data on the ExoMol page of the molecule. LiH+ cannot be used yet, because
 ExoMol has no ``.pf`` file for it.
+
+Lines are cut at 25 cm\ :sup:`-1` from their center. H2O files from ExoMol contain no
+MT_CKD continuum, because PyExoCross cannot subtract the value of each line at the
+cutoff, as that continuum requires. Absorption between the lines may then be too weak.
+
+``--exomol-engine cpp`` uses pyharp's own compiled kernel instead of PyExoCross. It needs
+no extra package, adds the MT_CKD continuum to H2O, and reads the transition files once
+for all ranges, temperatures and pressures.
 
 Broadening Behavior
 -------------------
@@ -271,16 +292,17 @@ effective broadening summary.
 
 Many ExoMol molecules have no measured air or self widths. pyharp then uses the
 default of the ``.def`` file. If that is empty too, air and self widths stand in
-for each other, and with neither it uses 0.07 cm\ :sup:`-1`/bar with a
+for each other, and with neither it uses 0.07 cm\ :sup:`-1`/atm with a
 temperature exponent of 0.5. The printed summary says which was used. Check it
-at high pressure, where line widths matter most. For HF, for example, the
+at high pressure, where line widths matter most. PyExoCross also uses 0.07 and 0.5,
+without notice, for lines that a ``.broad`` file does not cover. For HF, for example, the
 default is 0.071 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
 0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
 have no self widths, and the air widths used instead (0.048 to 0.067) are far
 above the HITRAN self width of 0.0025.
 
 For molecules such as H2O, H2S and NH3, some ExoMol files list widths by J and
-K. pyharp uses their mean over K for each J.
+K. With ``--exomol-engine cpp``, pyharp uses their mean over K for each J.
 
 H2O MT_CKD continuum components
 -------------------------------

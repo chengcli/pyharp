@@ -91,7 +91,7 @@ CHUNKS = {"__00000-01000": "", "__01000-02000": "           2            1 1.0E+
 
 
 def run_dump(monkeypatch, tmp_path, *extra):
-    argv = ["pyharp-dump", "xsection", "--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
+    argv = ["pyharp-dump", "xsection", "--wn-range=2100,2200", "--resolution", "0.1", "--exomol-engine", "cpp", "--hitran-dir", str(tmp_path / "h")]
     monkeypatch.setattr("sys.argv", [*argv, "--output", str(tmp_path / "o.nc"), *extra])
     main()
     return xr.load_dataset(tmp_path / "o.nc")
@@ -148,6 +148,17 @@ def test_interrupted_download_resumes(tmp_path, server):
     assert (tmp_path / "TiO" / "48Ti-16O__Toto.pf").read_bytes() == server.files[path]
     assert [log[2] for log in server.log if log[:2] == ("GET", path)] == [None, f"bytes={len(server.files[path]) // 2}-"]
     assert not list(tmp_path.rglob("*.part"))
+
+
+def test_fetch_removes_only_old_versions_of_the_same_file(tmp_path, server):
+    server.files["a.def"] = b"text"
+    file = exomol_download.RemoteFile("https://exomol.com/db/a.def", tmp_path / "a.def", 4)
+    other = tmp_path / "a.def.json.0123abcd.part"
+    old = tmp_path / "a.def.0123abcd.part"
+    for path in (other, old):
+        path.write_text("x")
+    exomol_download._fetch(file, exomol_download._Progress(4), exomol_download.threading.Event())
+    assert other.exists() and not old.exists() and file.path.read_bytes() == b"text"
 
 
 def test_failed_download_does_not_look_complete(tmp_path, server, monkeypatch):

@@ -38,6 +38,10 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 
+[project.optional-dependencies]
+# PyExoCross computes ExoMol lines. It is GPL-3.0 and does not list beautifulsoup4 itself.
+exomol = ["pyexocross>=1.1.23; python_version < '3.13'", "beautifulsoup4"]
+
 [project.urls]
 Homepage = "https://github.com/chengcli/pyharp"
 Documentation = "https://pyharp.readthedocs.io"
