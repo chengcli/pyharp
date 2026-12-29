@@ -10,9 +10,10 @@ isotopologue, by the natural abundance.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -77,7 +78,7 @@ def pyexocross_cross_sections(
     if work_dir is not None:
         work_dir = Path(work_dir).resolve()
         work_dir.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=PYEXOCROSS_FOLDER_PREFIX, dir=work_dir) as root:
+    with TemporaryDirectory(prefix=PYEXOCROSS_FOLDER_PREFIX, dir=work_dir) as root, _path_without_brackets(root) as read_path:
         for item in line_lists:
             corrections = _partition_corrections(item, [float(temperature) for temperature, _ in states])
             if not _link_files(Path(root), item, species_name, diluent, grid, wing_cm1):
@@ -94,7 +95,7 @@ def pyexocross_cross_sections(
                 try:
                     result = px.cross_sections(
                         database="ExoMol", molecule=species_name, isotopologue=item.isotopologue, dataset=item.dataset,
-                        read_path=f"{root}/", save_path=f"{root}/output/", output="memory", log="none", verbose=False,
+                        read_path=f"{read_path}/", save_path=f"{read_path}/output/", output="memory", log="none", verbose=False,
                         temperatures=sorted({float(states[index][0]) for index in members}),
                         pressures=[pressure], pressure_unit="atm",
                         min_range=float(grid[0]), max_range=float(grid[-1]), n_point=grid.size,
@@ -113,6 +114,21 @@ def pyexocross_cross_sections(
                     if temperature in spectra:  # PyExoCross leaves out those that are zero everywhere
                         total[index] += fraction * corrections[temperature] * spectra[temperature]
     return total[:, :1] if single_point else total
+
+
+@contextmanager
+def _path_without_brackets(folder: str) -> Iterator[str]:
+    """Give ``folder`` itself, or a link to it if its path has a square bracket.
+
+    PyExoCross searches with glob and does not escape the path. Its cache still goes into ``folder``.
+    """
+    if "[" not in folder:
+        yield folder
+        return
+    with TemporaryDirectory(prefix=PYEXOCROSS_FOLDER_PREFIX) as parent:
+        link = Path(parent) / "links"
+        link.symlink_to(folder)
+        yield str(link)
 
 
 def _partition_corrections(item: ExomolLineList, temperatures: Sequence[float]) -> dict[float, float]:

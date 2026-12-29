@@ -140,6 +140,19 @@ def test_the_temporary_folder_is_made_in_the_work_folder_and_ignored(tmp_path):
     assert item.states.parent == tmp_path and len(item.transitions) == 2
 
 
+# PyExoCross searches its folder with glob, where [1] stands for the character 1.
+@pytest.mark.parametrize("name", ["run[1]", "[x]/sub"])
+def test_brackets_in_the_work_folder(tmp_path, name):
+    pytest.importorskip("pyexocross")
+    exomol = tmp_path / "exomol[1]"
+    exomol.mkdir()
+    write_common_line_list(exomol)
+    expected = compute(exomol, GRID, STATES, work_dir=tmp_path / "plain")
+    work = tmp_path / name
+    np.testing.assert_array_equal(compute(exomol, GRID, STATES, work_dir=work), expected)
+    assert list(work.iterdir()) == []
+
+
 @pytest.mark.parametrize("species, iso", [("H2O", "1H2-16O"), ("CO", "12C-16O")])
 def test_the_library_function_uses_the_engine(tmp_path, monkeypatch, species, iso):
     write_line_list(tmp_path, iso)
