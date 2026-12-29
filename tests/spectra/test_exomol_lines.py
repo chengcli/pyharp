@@ -24,7 +24,7 @@ from pyharp.spectra.exomol_lines import (
     read_broadening,
     read_states,
 )
-from pyharp.spectra import plot_cli
+from pyharp.spectra import atm_overview, plot_cli
 from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list, report_exomol_table_size, stream_exomol_lines
 from pyharp.spectra.molecules import (
     EXOMOL_ISOTOPOLOGUES,
@@ -333,17 +333,61 @@ def test_a_table_larger_than_the_disk_is_refused(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("command", ["overview", "attenuation", "transmission"])
-def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command):
+@pytest.mark.parametrize("engine", [None, "cpp"])
+def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command, engine):
     write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    used = []
+
+    def pyexocross(line_lists, grid, states, **options):
+        used.append(states)
+        return np.array([np.full(grid.size, temperature_k * 1.0e-22) for temperature_k, _ in states])
+
+    if engine is None:  # the default is PyExoCross, which CI does not install
+        monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
+        monkeypatch.setattr("pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections", pyexocross)
+        for kernel in ("stream_cross_sections", "voigt_cross_section", "voigt_cross_section_cpp"):
+            monkeypatch.setattr(f"pyharp.spectra.hitran_molecule_utils.{kernel}", lambda *args, **kwargs: pytest.fail("used pyharp's kernel"))
     monkeypatch.setattr("pyharp.spectra.exomol_download.urlopen", lambda *args, **kwargs: pytest.fail("no download is needed"))
     figure = tmp_path / f"figure.{'pdf' if command == 'overview' else 'png'}"
     extra = ["--manifest", str(tmp_path / "sources.json")] if command == "overview" else []
     plot_cli.main([
         command, "--composition", "TiO:0.1,He:0.9", "--exomol-dir", str(tmp_path / "db"), "--hitran-dir", str(tmp_path / "h"),
         "--temperature-k", "1000", "--pressure-bar", "1", "--wn-range=2100,2200", "--output", str(figure), *extra,
+        *(["--exomol-engine", engine] if engine else []),
     ])
     assert figure.stat().st_size > 0
-    assert "TiO lines: EXOMOL table" in capsys.readouterr().out
+    assert len(used) == (engine is None)
+    # Only the overview marks single lines, which needs a table of them.
+    assert ("TiO lines: EXOMOL table" in capsys.readouterr().out) == (command == "overview")
+    assert (tmp_path / "h" / "exomol").exists() == (command == "overview")
+
+
+def test_overview_pages_get_the_exomol_lines_of_their_state_and_range(tmp_path, monkeypatch):
+    write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
+    monkeypatch.setattr(
+        "pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections",
+        lambda line_lists, grid, states, **options: np.array([grid * temperature_k for temperature_k, _ in states]),
+    )
+    pages = []
+
+    def compute(tasks):
+        for args, wn_range in tasks:
+            products = atm_overview.compute_mixture_overview_products(args, wn_range=wn_range)
+            pages.append((args.temperature_k, wn_range, products))
+            yield products
+
+    monkeypatch.setattr("pyharp.spectra.atm_overview._parallel_mixture_overview_products", compute)
+    plot_cli.main([
+        "overview", "--composition", "TiO:0.1,He:0.9", "--exomol-dir", str(tmp_path / "db"), "--hitran-dir", str(tmp_path / "h"),
+        "--temperature-k", "500,1000", "--pressure-bar", "1,0.1", "--wn-range=2100,2150", "--wn-range=2150,2200",
+        "--output", str(tmp_path / "figure.pdf"),
+    ])
+    assert [page[:2] for page in pages] == [(t, r) for t in (500.0, 1000.0) for r in ((2100.0, 2150.0), (2150.0, 2200.0))]
+    for temperature_k, _, products in pages:
+        (term,) = products.species_terms
+        np.testing.assert_allclose(term.sigma_line_cm2_molecule, products.spectrum.wavenumber_cm1 * temperature_k)
+        assert term.line_list_wavenumber_cm1.size > 0
 
 
 def test_plot_species_without_hitran_lines_is_a_clear_error(capsys):

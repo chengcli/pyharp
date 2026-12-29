@@ -197,6 +197,7 @@ def add_exomol_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options for ExoMol files and for the line source of each species."""
     parser.add_argument("--exomol-dir", type=Path, default=None, metavar="DIR", help="Directory of ExoMol files with their original names. Species with a line list here use ExoMol lines, for the isotopologues present only. Files needed and missing are downloaded here, after confirmation above 1 GB. Default for downloads: --hitran-dir/exomol_lists.")
     parser.add_argument("--line-source", dest="line_sources", type=parse_line_sources, default=None, metavar="SPECIES:SOURCE,...", help="Line source per species (hitran, hitemp or exomol), for example H2O:exomol,CH4:hitemp. Needed for species with both HITEMP and ExoMol files; the rest are chosen from the files present.")
+    parser.add_argument("--exomol-engine", choices=EXOMOL_ENGINES, default=EXOMOL_ENGINES[0], help="Calculator for ExoMol lines: pyexocross (the PyExoCross package of the ExoMol group, installed separately) or cpp (pyharp's compiled kernel). With pyexocross, H2O lines keep their value at the 25 cm^-1 cutoff and no MT_CKD continuum is written.")
 
 
 def _resolve_line_source(args: argparse.Namespace, species_name: str) -> str:
@@ -351,7 +352,9 @@ def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple
         band = build_band_from_range(wn_range, float(args.resolution))
         for species_name, _ in line_supported_species(composition):
             options = line_source_options(args, species_name, temperature_k=args.line_temperatures_k[0])
-            if "line_source" not in options or species_name in getattr(args, "line_providers", {}):
+            if "line_source" not in options:
+                continue
+            if species_name in getattr(args, "line_providers", {}) and not getattr(args, "draw_lines", False):
                 continue
             config = _build_species_config(species_name=species_name, band=band, hitran_dir=args.hitran_dir, **options)
             if config.line_source == "exomol":
@@ -360,16 +363,35 @@ def prepare_mixture_local_tables(args: argparse.Namespace, wn_ranges: list[tuple
             print(f"{species_name} lines: {config.line_source.upper()} table {line_db.cache_dir}")
 
 
-def with_local_tables(
-    args: argparse.Namespace, wn_ranges: list[tuple[float, float]], temperatures_k: Iterable[float]
+def with_local_lines(
+    args: argparse.Namespace, wn_ranges: list[tuple[float, float]], state_pairs: list[tuple[float, float]], *, draw_lines: bool = False
 ) -> argparse.Namespace:
-    """Build the tables of local line files for all states and return the arguments that use them."""
+    """Read the local line files for all (K, bar) states and return the arguments that use them.
+
+    ExoMol cross sections are computed here and HITEMP lines go into tables. ExoMol lines go into
+    a table only with ``draw_lines``, for plots that mark single lines.
+    Pass the result through :func:`with_state_lines` for each range and state.
+    """
     if not uses_local_line_files(args):
         return args
     args = argparse.Namespace(**vars(args))
-    args.line_temperatures_k = tuple(temperatures_k)
+    args.draw_lines = draw_lines
+    args.line_temperatures_k = tuple(temperature_k for temperature_k, _ in state_pairs)
+    composition = parse_composition(args.composition)
+    args.line_providers = stream_exomol_species(
+        args, [name for name, _ in line_supported_species(composition)],
+        broadening_composition=parse_broadening_composition(getattr(args, "broadening_composition", None) or composition),
+        wn_ranges=wn_ranges, states=[(temperature_k, pressure_bar * 1.0e5) for temperature_k, pressure_bar in state_pairs],
+    )
     prepare_mixture_local_tables(args, wn_ranges)
     args.hitemp_tables_ready = True
+    return args
+
+
+def with_state_lines(args: argparse.Namespace, *, range_index: int, state_index: int) -> argparse.Namespace:
+    """Return a copy of the arguments with the ExoMol lines of one range and state only."""
+    args = argparse.Namespace(**vars(args))
+    args.line_providers = {name: items[range_index][state_index] for name, items in getattr(args, "line_providers", {}).items()}
     return args
 
 
@@ -435,9 +457,9 @@ def compute_mixture_overview_products(args: argparse.Namespace, *, wn_range: tup
             **line_source_options(args, species_name, temperature_k=temperature_k),
         )
         line_provider = getattr(args, "line_providers", {}).get(species_name)
-        if line_provider is None:
+        if line_provider is None or getattr(args, "draw_lines", False):
             line_db = download_hitran_lines(config, band)
-            line_provider = build_line_provider(config, line_db)
+            line_provider = line_provider or build_line_provider(config, line_db)
             line_list = load_hitran_line_list(config, band, line_db)
             table_name = line_db.table_name
             line_wavenumber, line_strength = line_list.wavenumber_cm1, line_list.line_intensity
@@ -804,14 +826,14 @@ def run_atm_overview(args: argparse.Namespace) -> None:
 
     wn_ranges = list(args.wn_ranges)
     state_pairs = _state_pairs(args)
-    args = with_local_tables(args, wn_ranges, [temperature_k for temperature_k, _ in state_pairs])
+    args = with_local_lines(args, wn_ranges, state_pairs, draw_lines=True)
     tasks: list[tuple[argparse.Namespace, tuple[float, float]]] = []
     page_metadata: list[tuple[float, float, tuple[float, float]]] = []
-    for temperature_k, pressure_bar in state_pairs:
-        state_args = argparse.Namespace(**vars(args))
-        state_args.temperature_k = float(temperature_k)
-        state_args.pressure_bar = float(pressure_bar)
-        for wn_range in wn_ranges:
+    for state_index, (temperature_k, pressure_bar) in enumerate(state_pairs):
+        for range_index, wn_range in enumerate(wn_ranges):
+            state_args = with_state_lines(args, range_index=range_index, state_index=state_index)
+            state_args.temperature_k = float(temperature_k)
+            state_args.pressure_bar = float(pressure_bar)
             tasks.append((state_args, wn_range))
             page_metadata.append((float(temperature_k), float(pressure_bar), wn_range))
     pages: list[dict[str, object]] = []

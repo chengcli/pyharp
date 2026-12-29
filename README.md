@@ -116,7 +116,7 @@ then only the isotopologues present are included. No line table is written. For
 billion-line lists such as H2O POKAZATEL, `--exomol-engine cpp` reads the files only once.
 In a `--composition`, species without files keep HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
 option if a species has both HITEMP and ExoMol files. `pyharp-plot` with `--composition`
-takes these options too, but it draws single lines and so writes a line table.
+takes these options too; its `overview` marks single lines and so writes a line table.
 
 HITEMP files need a free HITRAN login, so download them yourself from
 <https://hitran.org/hitemp/> and pass their directory with `--hitemp-dir`; if a file is

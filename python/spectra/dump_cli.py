@@ -26,7 +26,7 @@ from .atm_overview import (
     uses_local_line_files,
     prepare_line_sources,
 )
-from .config import EXOMOL_ENGINES, LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
+from .config import LINE_ENGINES, SpectroscopyConfig, cia_database_for_model, parse_broadening_composition, resolve_hitran_cia_filename, resolve_hitran_cia_pair
 from .dataset_io import (
     DEFAULT_NETCDF_ENGINE,
     WAVENUMBER_ATTRS,
@@ -115,7 +115,6 @@ def _add_common_arguments(parser: argparse.ArgumentParser, *, include_path_lengt
     parser.add_argument("--hitemp-dir", type=Path, default=None, metavar="DIR", help="Directory of downloaded HITEMP files, e.g. 01_*_HITEMP2010.zip or 02_HITEMP2024.par.bz2. They need a HITRAN login, so they are not downloaded for you. Species with files here use HITEMP lines; the rest use HITRAN. Filtered tables are cached under --hitran-dir/hitemp.")
     parser.add_argument("--line-engine", choices=LINE_ENGINES, default="hapi", help="Line-by-line calculator: hapi (HAPI's per-line loop), fast (vectorized, same results) or cpp (compiled, same results, fastest). ExoMol lines use --exomol-engine.")
     add_exomol_arguments(parser)
-    parser.add_argument("--exomol-engine", choices=EXOMOL_ENGINES, default=EXOMOL_ENGINES[0], help="Calculator for ExoMol lines: pyexocross (the PyExoCross package of the ExoMol group, installed separately) or cpp (pyharp's compiled kernel). With pyexocross, H2O lines keep their value at the 25 cm^-1 cutoff and no MT_CKD continuum is written.")
     parser.add_argument("--broadening-composition", default=None, metavar="BROADENER:FRACTION,...", help="Line-broadening gas composition for molecular line calculations, for example air:0.8,self:0.2 or H2:0.85,He:0.15.")
     parser.add_argument("--filename", default=None, metavar="FILE", help="Use a specific CIA filename instead of resolving one from --pair.")
     parser.add_argument("--cia-filename", default=None, metavar="FILE", help="Optional CIA filename to include for molecular targets.")

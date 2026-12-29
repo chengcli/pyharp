@@ -151,9 +151,13 @@ Shared Options
 
 ``--exomol-dir path``, ``--hitemp-dir path`` and ``--line-source SPECIES:SOURCE,...``
     Line sources for ``--composition``, as described for ``pyharp-dump`` in
-    :doc:`dump_cli`. ``--species`` plots HITRAN lines only. ExoMol lines are
-    first written to a table under ``--hitran-dir``, which can be large for
-    long line lists.
+    :doc:`dump_cli`. ``--species`` plots HITRAN lines only. ``overview`` marks
+    single lines, so it also writes the ExoMol lines to a table under
+    ``--hitran-dir``, which can be large for long line lists.
+
+``--exomol-engine {pyexocross,cpp}``
+    Calculator for ExoMol lines, as for ``pyharp-dump``. ``pyexocross`` is the
+    default and is installed separately. See :doc:`dump_cli`.
 
 ``--refresh-hitran`` and ``--refresh-cia``
     Re-download cached HITRAN line or CIA data.

@@ -253,7 +253,7 @@ def _as_molecule_overview_batch_args(args: argparse.Namespace, *, species: list[
     )
 
 
-_LINE_SOURCE_FIELDS = ("hitemp_dir", "exomol_dir", "line_sources", "line_temperatures_k", "hitemp_tables_ready")
+_LINE_SOURCE_FIELDS = ("hitemp_dir", "exomol_dir", "line_sources", "exomol_engine", "line_temperatures_k", "line_providers", "hitemp_tables_ready")
 
 
 def _line_source_fields(args: argparse.Namespace) -> dict[str, object]:
@@ -605,9 +605,10 @@ def main(argv: list[str] | None = None) -> None:
         if args.composition:
             tasks = []
             wn_range = args.wn_range or (20.0, 2500.0)
-            args = atm_overview.with_local_tables(args, [wn_range], [temperature_k for temperature_k, _ in state_pairs])
-            for temperature_k, pressure_bar in state_pairs:
-                state_args = _args_for_state(args, temperature_k=temperature_k, pressure_bar=pressure_bar)
+            args = atm_overview.with_local_lines(args, [wn_range], state_pairs)
+            for state_index, (temperature_k, pressure_bar) in enumerate(state_pairs):
+                state_args = atm_overview.with_state_lines(args, range_index=0, state_index=state_index)
+                state_args = _args_for_state(state_args, temperature_k=temperature_k, pressure_bar=pressure_bar)
                 default_path = _default_figure(
                     target_name=state_args.composition,
                     plot_type=args.command,

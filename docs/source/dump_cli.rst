@@ -261,9 +261,9 @@ You can also put files into the directory yourself, with their original names:
 ``.states``, ``.trans``, ``.pf``, ``.def`` or ``.def.json``, and ``.broad``. Then only the
 isotopologues present are included.
 
-All lines are summed and no line table is written. ``pyharp-plot`` with
-``--composition`` does write a table under ``--hitran-dir``, because it draws
-single lines; it prints the expected size first.
+All lines are summed and no line table is written. The ``pyharp-plot
+overview`` does write a table under ``--hitran-dir``, because it marks single
+lines; it prints the expected size first.
 
 With ``--exomol-engine cpp``, pyharp warns if the ``.pf`` partition function differs by more than 5% from the
 sum over the ``.states`` file. Line strengths scale with its inverse, so check
