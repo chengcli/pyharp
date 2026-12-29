@@ -244,7 +244,7 @@ Then ask for ExoMol lines:
 
 .. code-block:: bash
 
-   pyharp-dump xsection --species TiO --temperature-k 2000 --pressure-bar 1 --wn-range=14000,14020
+   pyharp-dump xsection --species CO --exomol-dir exomol --temperature-k 1000 --pressure-bar 1 --wn-range=1900,2400
    pyharp-dump xsection --species H2O --exomol-dir exomol --temperature-k 1000 --pressure-bar 1 --wn-range=1000,1100
    pyharp-dump xsection --composition H2:0.9,He:0.09,H2O:0.01 --exomol-dir exomol --line-source H2O:exomol \
        --temperature-k 1000 --pressure-bar 1 --wn-range=1000,1100
@@ -262,8 +262,9 @@ in the script with ``echo y | pyharp-dump ...``.
 
 You can also put files into the directory yourself, with their original names:
 ``.states``, ``.trans``, ``.pf``, ``.def``, ``.def.json`` and ``.broad``. Then only the
-isotopologues present are included. PyExoCross needs the ``.def.json`` file, so pyharp
-downloads it if it is missing. The default widths come from the ``.def`` file. Temperatures must lie within the ``.pf`` file.
+isotopologues present are included. Both the ``.def`` and the ``.def.json`` file are needed:
+the default widths come from the first, and PyExoCross reads the second, which pyharp
+downloads if it is missing. Temperatures must lie within the ``.pf`` file.
 
 All lines are summed and no line table is written. The ``pyharp-plot
 overview`` does write a table under ``--hitran-dir``, because it marks single
@@ -302,9 +303,9 @@ temperature exponent of 0.5. The printed summary says which was used. Check it
 at high pressure, where line widths matter most. PyExoCross also uses 0.07 and 0.5,
 without notice, for lines that a ``.broad`` file does not cover, such as lines whose J changes
 by more than 1 when the file lists widths by m. For HF, for example, the
-default is 0.071 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
+default is 0.07 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
 0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
-have no self widths, and the air widths used instead (0.048 to 0.067) are far
+have no self widths, and the air widths used instead (0.043 to 0.067) are far
 above the HITRAN self width of 0.0025.
 
 For molecules such as H2O, H2S and NH3, some ExoMol files list widths by J and
@@ -323,7 +324,8 @@ Both fields have units of ``cm^2 molecule^-1`` and contain the corresponding
 unit-VMR MT_CKD component. They are not multiplied by the H2O mole fraction in
 the NetCDF file. No additional CLI option is required: the split fields are
 written automatically for both ``--species H2O`` and any ``--composition``
-that contains H2O.
+that contains H2O. The exception is H2O with ExoMol lines, which has these fields
+only with ``--exomol-engine cpp`` (see `ExoMol`_).
 
 Keeping the two fields separate allows one opacity table to be reused for
 different atmospheric compositions. At run time, ``MoleculeLine`` calculates

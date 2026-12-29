@@ -94,7 +94,8 @@ pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
 ExoMol lines are computed by [PyExoCross](https://github.com/ExoMol/PyExoCross), which is
-not installed with pyharp. Install it first (Python 3.12 or older):
+not installed with pyharp and has a GPL-3.0 license. Install it first (Python 3.12 or older;
+on newer versions use `--exomol-engine cpp`):
 
 ```bash
 pip install "pyharp[exomol]"   # or: pip install pyexocross beautifulsoup4
@@ -114,6 +115,7 @@ isotopologues above 5% abundance and the requested wavenumbers only. Above 1 GB 
 command asks first. You can also put files there yourself, with their original names;
 then only the isotopologues present are included. No line table is written. For
 billion-line lists such as H2O POKAZATEL, `--exomol-engine cpp` reads the files only once.
+ExoMol H2O lines from PyExoCross come without the MT_CKD continuum; `--exomol-engine cpp` adds it.
 In a `--composition`, species without files keep HITRAN (or HITEMP) lines unless `--line-source CO:exomol` asks for ExoMol; use the same
 option if a species has both HITEMP and ExoMol files. `pyharp-plot` with `--composition`
 takes these options too; its `overview` marks single lines and so writes a line table.
