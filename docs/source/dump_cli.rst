@@ -237,9 +237,9 @@ package of the ExoMol group. It is not installed with pyharp, so install it firs
 
 or, if pyharp is already installed, ``pip install pyexocross beautifulsoup4``. It needs
 Python 3.12 or older and has a GPL-3.0 license. HITRAN and HITEMP lines do not need it.
-pyharp runs PyExoCross on the CPU. PyExoCross unpacks transition files of 1 GB or more
-into a temporary folder. It is made in ``--hitran-dir``, or in the system's temporary
-directory if that path has spaces, and is removed at the end.
+pyharp runs PyExoCross on the CPU. For transition files above about 50 MB in total,
+PyExoCross writes a cache into a temporary folder. It is made in ``--hitran-dir`` and
+removed at the end.
 Then ask for ExoMol lines:
 
 .. code-block:: bash
@@ -301,8 +301,9 @@ default of the ``.def`` file. If that is empty too, air and self widths stand in
 for each other, and with neither it uses 0.07 cm\ :sup:`-1`/atm with a
 temperature exponent of 0.5. The printed summary says which was used. Check it
 at high pressure, where line widths matter most. PyExoCross also uses 0.07 and 0.5,
-without notice, for lines that a ``.broad`` file does not cover, such as lines whose J changes
-by more than 1 when the file lists widths by m. For HF, for example, the
+without notice, for lines that a ``.broad`` file does not cover. Examples are lines beyond
+the last m of the file, which matter at high temperature, and lines whose J changes by more
+than 1 when the file lists widths by m. For HF, for example, the
 default is 0.07 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
 0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
 have no self widths, and the air widths used instead (0.043 to 0.067) are far

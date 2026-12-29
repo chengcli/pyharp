@@ -10,8 +10,6 @@ isotopologue, by the natural abundance.
 
 from __future__ import annotations
 
-import re
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable, Mapping, Sequence
@@ -19,6 +17,7 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 
 from .exomol_lines import (
+    PYEXOCROSS_FOLDER_PREFIX,
     ExomolLineList,
     _interpolate_partition_sum,
     _line_list_broadening,
@@ -33,7 +32,6 @@ _PROFILE = "SciPyWofzVoigt"
 # The second radiation constant of PyExoCross. HAPI's differs, by 0.1% in the level populations of N2 at 1000 K.
 _C2_CM_K = 1.438776877
 _TINY = 1e-280
-_MIN_FREE_BYTES = 100_000_000
 
 
 def import_pyexocross():
@@ -65,8 +63,8 @@ def pyexocross_cross_sections(
 
     The grid must be regular. The line wings are cut at ``wing_cm1`` and no pedestal is
     subtracted, so the result does not fit the MT_CKD water continuum. States and isotopologues
-    without lines near the grid give zeros. PyExoCross unpacks transition files of 1 GB or more
-    into a temporary folder, which is made in ``work_dir`` if given.
+    without lines near the grid give zeros. PyExoCross caches large transition files in a
+    temporary folder, which is made in ``work_dir`` if given.
     """
     grid = np.asarray(wavenumber_grid_cm1, dtype=np.float64)
     single_point = grid.size == 1
@@ -78,11 +76,8 @@ def pyexocross_cross_sections(
     total = np.zeros((len(states), grid.size))
     if work_dir is not None:
         work_dir = Path(work_dir).resolve()
-        if re.fullmatch(r"[\w./+-]+", str(work_dir)):
-            work_dir.mkdir(parents=True, exist_ok=True)
-        else:  # PyExoCross unpacks through a shell without quoting the path
-            work_dir = None
-    with TemporaryDirectory(prefix="pyharp_pyexocross_", dir=work_dir) as root:
+        work_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=PYEXOCROSS_FOLDER_PREFIX, dir=work_dir) as root:
         for item in line_lists:
             corrections = _partition_corrections(item, [float(temperature) for temperature, _ in states])
             if not _link_files(Path(root), item, species_name, diluent, grid, wing_cm1):
@@ -105,16 +100,13 @@ def pyexocross_cross_sections(
                         min_range=float(grid[0]), max_range=float(grid[-1]), n_point=grid.size,
                         abs_emi="Ab", profile=_PROFILE, cutoff=float(wing_cm1), threshold=threshold,
                         broadeners=list(diluent), ratios=[float(value) for value in diluent.values()],
-                        # The GPU mode renormalizes each line within the cutoff, so its results differ.
+                        # The GPU mode renormalizes each line within the cutoff, so its results differ slightly.
                         device="CPU", ncputrans=int(workers), ncpufiles=1,
                     )
                 except ValueError as exc:
                     if not str(exc).startswith("Empty result"):
                         raise
                     continue  # zero at every temperature
-                # PyExoCross does not notice when unpacking fails, which would lose lines.
-                if any(Path(root).rglob("decompressed")) and shutil.disk_usage(root).free < _MIN_FREE_BYTES:
-                    raise RuntimeError(f"The disk of {root} is full, so PyExoCross may have lost lines. Free space or use --exomol-engine cpp.")
                 spectra = {float(condition.T): np.asarray(values) for condition, values in result.data.items()}
                 for index in members:
                     temperature = float(states[index][0])

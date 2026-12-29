@@ -44,6 +44,9 @@ _GROUND_STATE_MAX_CM1 = 1000.0
 # A table serves all temperatures, so its partition function is checked at these.
 _CHECK_TEMPERATURES_K = (296.0, 1000.0, 2000.0)
 
+# Temporary folders of links to ExoMol files. An interrupted run can leave one behind.
+PYEXOCROSS_FOLDER_PREFIX = "pyharp_pyexocross_"
+
 _STATES_PATTERN = re.compile(r"^(?P<iso>.+?)__(?P<dataset>.+)\.states(?:\.bz2)?$")
 _TRANS_RANGE_PATTERN = re.compile(r"__(?P<lo>\d+)-(?P<hi>\d+)$")
 
@@ -74,7 +77,12 @@ def _strip_bz2(name: str) -> str:
 def find_exomol_line_lists(exomol_dir: Path, species_name: str) -> tuple[ExomolLineList, ...]:
     """Return the species' line lists under ``exomol_dir``, one per isotopologue, by isotopologue id."""
     names = EXOMOL_ISOTOPOLOGUES.get(species_name, {})
-    files = [path for path in sorted(Path(exomol_dir).rglob("*")) if path.is_file()]
+    files = [
+        path
+        for path in sorted(Path(exomol_dir).rglob("*"))
+        if path.is_file()
+        and not any(part.startswith(PYEXOCROSS_FOLDER_PREFIX) for part in path.relative_to(exomol_dir).parts)
+    ]
     found: dict[int, ExomolLineList] = {}
     for path in files:
         match = _STATES_PATTERN.match(path.name)

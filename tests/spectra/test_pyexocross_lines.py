@@ -2,13 +2,12 @@ import bz2
 import json
 import sys
 import types
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from pyharp.spectra.config import SpectralBandConfig, SpectroscopyConfig
-from pyharp.spectra.exomol_lines import find_exomol_line_lists
+from pyharp.spectra.exomol_lines import PYEXOCROSS_FOLDER_PREFIX, find_exomol_line_lists
 from pyharp.spectra.exomol_stream import stream_cross_sections
 from pyharp.spectra.hitran_molecule_utils import stream_exomol_lines
 from pyharp.spectra.pyexocross_lines import pyexocross_cross_sections
@@ -125,36 +124,20 @@ def test_empty_levels_at_an_unlisted_temperature_give_zero(tmp_path):
         np.testing.assert_array_equal(compute(tmp_path, GRID, [(100.5, 1.0)], intensity_threshold=threshold), 0.0)
 
 
-@pytest.mark.parametrize("folder", ["work", "with space"])
-def test_the_temporary_folder_is_made_in_the_work_folder(tmp_path, monkeypatch, folder):
+def test_the_temporary_folder_is_made_in_the_work_folder_and_ignored(tmp_path):
+    pytest.importorskip("pyexocross")
     write_common_line_list(tmp_path)
-    used = []
-    fake = types.ModuleType("pyexocross")
-
-    def cross_sections(**options):
-        used.append(options["read_path"])
-        raise ValueError("Empty result with the input filter values.")
-
-    fake.cross_sections = cross_sections
-    monkeypatch.setitem(sys.modules, "pyexocross", fake)
-    assert compute(tmp_path, GRID, STATES, work_dir=tmp_path / folder).max() == 0.0
-    # PyExoCross does not quote the path in its shell command.
-    assert used and all((str(tmp_path / folder) in path) == (folder == "work") for path in used)
-
-
-def test_a_full_disk_is_reported(tmp_path, monkeypatch):
-    write_common_line_list(tmp_path)
-    fake = types.ModuleType("pyexocross")
-
-    def cross_sections(**options):
-        (Path(options["read_path"]) / "CO" / "decompressed").mkdir(exist_ok=True)
-        return types.SimpleNamespace(data={})
-
-    fake.cross_sections = cross_sections
-    monkeypatch.setitem(sys.modules, "pyexocross", fake)
-    monkeypatch.setattr("pyharp.spectra.pyexocross_lines.shutil.disk_usage", lambda path: types.SimpleNamespace(free=0))
-    with pytest.raises(RuntimeError, match="is full"):
-        compute(tmp_path, GRID, STATES)
+    expected = compute(tmp_path, GRID, STATES)
+    work = tmp_path / "with space"
+    np.testing.assert_array_equal(compute(tmp_path, GRID, STATES, work_dir=work), expected)
+    assert list(work.iterdir()) == []  # made and emptied
+    # as an interrupted run leaves it, in the folder of the ExoMol files
+    old = work / f"{PYEXOCROSS_FOLDER_PREFIX}old"
+    old.mkdir()
+    for path in tmp_path.glob("12C-16O__*"):
+        (old / path.name).symlink_to(path)
+    (item,) = find_exomol_line_lists(tmp_path, "CO")
+    assert item.states.parent == tmp_path and len(item.transitions) == 2
 
 
 @pytest.mark.parametrize("species, iso", [("H2O", "1H2-16O"), ("CO", "12C-16O")])
