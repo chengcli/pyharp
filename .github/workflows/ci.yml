@@ -60,6 +60,10 @@ jobs:
           pip install build ninja setuptools-scm wheel numpy pytest hitran-api scipy netCDF4 matplotlib xarray
           # The Linux pydisort wheel links against the CUDA-enabled PyTorch distribution.
           pip install --no-cache-dir 'torch==2.10.0' 'pydisort>=1.7.1'
+          # The tests of ExoMol lines need PyExoCross on one system; the other tests pyharp without it.
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            pip install 'pyexocross==1.1.23' beautifulsoup4
+          fi
 
       - name: Install NetCDF
         run: |

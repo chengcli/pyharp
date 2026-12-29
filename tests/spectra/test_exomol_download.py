@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -91,7 +92,7 @@ CHUNKS = {"__00000-01000": "", "__01000-02000": "           2            1 1.0E+
 
 
 def run_dump(monkeypatch, tmp_path, *extra):
-    argv = ["pyharp-dump", "xsection", "--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
+    argv = ["pyharp-dump", "xsection", "--wn-range=2100,2200", "--resolution", "0.1", "--exomol-engine", "cpp", "--hitran-dir", str(tmp_path / "h")]
     monkeypatch.setattr("sys.argv", [*argv, "--output", str(tmp_path / "o.nc"), *extra])
     main()
     return xr.load_dataset(tmp_path / "o.nc")
@@ -113,6 +114,46 @@ def test_dump_downloads_only_what_it_needs_then_works_offline(tmp_path, monkeypa
     # another range adds its chunk, wings included, to the same line list
     download_missing_exomol_files(tmp_path / "h" / "exomol_lists", ["TiO"], [(1100.0, 1980.0)])
     assert server.fetched() == {f"{stem}__01000-02000.trans.bz2"}
+
+
+def test_a_missing_definition_is_fetched_for_pyexocross_only(tmp_path, server):
+    server.add("TiO", "48Ti-16O", "Toto", CHUNKS)
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    path = tmp_path / "TiO" / "48Ti-16O__Toto.def.json"
+    content = path.read_bytes()
+    path.unlink()
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)])
+    assert server.log == [] and not path.exists()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)], definitions=True)
+    assert path.read_bytes() == content and server.fetched() == set()
+    server.log.clear()
+    download_missing_exomol_files(tmp_path, ["TiO"], [(2100.0, 2200.0)], definitions=True)
+    assert server.log == []
+
+
+def test_missing_pyexocross_stops_before_the_download(tmp_path, monkeypatch, server, capsys):
+    monkeypatch.setitem(sys.modules, "pyexocross", None)
+    server.add("TiO", "48Ti-16O", "Toto", CHUNKS)
+    with pytest.raises(SystemExit):
+        run_dump(monkeypatch, tmp_path, "--species", "TiO", "--exomol-engine", "pyexocross")
+    assert "pip install pyexocross" in capsys.readouterr().err
+    assert server.log == []
+
+
+def test_the_output_names_the_engine_and_a_missing_continuum(tmp_path, monkeypatch, server):
+    server.add("TiO", "48Ti-16O", "Toto", CHUNKS)
+    server.add("H2O", "1H2-16O", "POKAZATEL", CHUNKS)
+    attrs = run_dump(monkeypatch, tmp_path, "--species", "TiO").attrs
+    assert (attrs["exomol_line_species"], attrs["exomol_line_engine"]) == ("TiO", "cpp") and "h2o_continuum" not in attrs
+    monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
+    monkeypatch.setattr(
+        "pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections",
+        lambda line_lists, grid, states, **options: np.ones((len(states), grid.size)),
+    )
+    options = ("--exomol-engine", "pyexocross", "--exomol-dir", str(tmp_path / "db"), "--line-source", "H2O:exomol")
+    attrs = run_dump(monkeypatch, tmp_path, "--species", "H2O", *options).attrs
+    assert attrs["exomol_line_engine"].startswith("pyexocross") and attrs["h2o_continuum"].startswith("none")
 
 
 def test_chunks_missing_from_the_listing_are_found(tmp_path, server):
@@ -148,6 +189,17 @@ def test_interrupted_download_resumes(tmp_path, server):
     assert (tmp_path / "TiO" / "48Ti-16O__Toto.pf").read_bytes() == server.files[path]
     assert [log[2] for log in server.log if log[:2] == ("GET", path)] == [None, f"bytes={len(server.files[path]) // 2}-"]
     assert not list(tmp_path.rglob("*.part"))
+
+
+def test_fetch_removes_only_old_versions_of_the_same_file(tmp_path, server):
+    server.files["a.def"] = b"text"
+    file = exomol_download.RemoteFile("https://exomol.com/db/a.def", tmp_path / "a.def", 4)
+    other = tmp_path / "a.def.json.0123abcd.part"
+    old = tmp_path / "a.def.0123abcd.part"
+    for path in (other, old):
+        path.write_text("x")
+    exomol_download._fetch(file, exomol_download._Progress(4), exomol_download.threading.Event())
+    assert other.exists() and not old.exists() and file.path.read_bytes() == b"text"
 
 
 def test_failed_download_does_not_look_complete(tmp_path, server, monkeypatch):

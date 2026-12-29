@@ -6,7 +6,12 @@ as ``12C-16O``. ``<iso>__<broadener>.broad`` files give pressure broadening. The
 file supplies the default broadening and the wavenumber limit of the list.
 
 ExoMol differs from HITRAN in ways handled here: intensities are for a pure isotopologue
-and are scaled by the HITRAN abundance, and widths are per bar and are converted to per atm.
+and are scaled by the HITRAN abundance. Widths are read per atm, as PyExoCross reads them and as
+the 2024 ExoMol release (Tennyson et al. 2024, Section 4) defines them. The sources disagree: the
+``.def`` files, the 2016 database paper and Barton et al. (2017), the source of the H2O H2 and He
+widths, say per bar. The files settle it where they can be checked: widths taken from HITRAN (CO air)
+equal HITRAN's per-atm values, and the H2O H2 file is the table of Barton et al. converted to per atm.
+The H2O He file is that table unconverted, so its widths are read 1.3% too narrow.
 """
 
 from __future__ import annotations
@@ -28,9 +33,8 @@ from .molecules import EXOMOL_ISOTOPOLOGUES
 
 
 SPEED_OF_LIGHT_CM_S = 2.99792458e10
-BAR_PER_ATM = 1.01325
 _TRANS_CHUNK_ROWS = 2_000_000
-_TABLE_VERSION = 2
+_TABLE_VERSION = 3
 # The value ExoMol gives most molecules without measured widths, for .def files that say None.
 _GENERIC_BROADENING = {"gamma": 0.07, "n": 0.5}
 
@@ -39,6 +43,9 @@ _PARTITION_TOLERANCE = 0.05
 _GROUND_STATE_MAX_CM1 = 1000.0
 # A table serves all temperatures, so its partition function is checked at these.
 _CHECK_TEMPERATURES_K = (296.0, 1000.0, 2000.0)
+
+# Temporary folders of links to ExoMol files. An interrupted run can leave one behind.
+PYEXOCROSS_FOLDER_PREFIX = "pyharp_pyexocross_"
 
 _STATES_PATTERN = re.compile(r"^(?P<iso>.+?)__(?P<dataset>.+)\.states(?:\.bz2)?$")
 _TRANS_RANGE_PATTERN = re.compile(r"__(?P<lo>\d+)-(?P<hi>\d+)$")
@@ -70,7 +77,12 @@ def _strip_bz2(name: str) -> str:
 def find_exomol_line_lists(exomol_dir: Path, species_name: str) -> tuple[ExomolLineList, ...]:
     """Return the species' line lists under ``exomol_dir``, one per isotopologue, by isotopologue id."""
     names = EXOMOL_ISOTOPOLOGUES.get(species_name, {})
-    files = [path for path in sorted(Path(exomol_dir).rglob("*")) if path.is_file()]
+    files = [
+        path
+        for path in sorted(Path(exomol_dir).rglob("*"))
+        if path.is_file()
+        and not any(part.startswith(PYEXOCROSS_FOLDER_PREFIX) for part in path.relative_to(exomol_dir).parts)
+    ]
     found: dict[int, ExomolLineList] = {}
     for path in files:
         match = _STATES_PATTERN.match(path.name)
@@ -185,7 +197,7 @@ def read_partition_function(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass(frozen=True)
 class Broadening:
-    """Lorentz half width (cm^-1/bar at 296 K) and temperature exponent as a function of rotation.
+    """Lorentz half width (cm^-1/atm at 296 K) and temperature exponent as a function of rotation.
 
     Values depend on the lower J, with refinements for given (lower, upper) J pairs, or on
     m = -J_lower (P), J_lower (Q), J_lower + 1 (R). Beyond the table the nearest value is used.
@@ -309,7 +321,7 @@ def _line_list_broadening(item: ExomolLineList) -> tuple[dict[str, Broadening], 
         result[key] = Broadening(
             np.zeros(1), np.array([defaults["gamma"]]), np.array([defaults["n"]]), np.empty((0, 4))
         )
-        notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/bar, n={defaults['n']:g}")
+        notes.append(f"{key}: {source} gamma={defaults['gamma']:g} cm^-1/atm, n={defaults['n']:g}")
     return result, notes
 
 
@@ -495,7 +507,7 @@ def _convert_transitions(
     )
     for key, table in widths.items():
         gamma, n = table.evaluate(j[lower_id], j[upper_id])
-        lines[f"gamma_{key}"] = gamma * BAR_PER_ATM
+        lines[f"gamma_{key}"] = gamma
         lines[f"n_{key}"] = n
     return lines
 

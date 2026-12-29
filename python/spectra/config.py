@@ -13,6 +13,7 @@ from .molecules import HITRAN_MOLECULES, MOLECULE_IDS
 
 LINE_SOURCES = ("hitran", "hitemp", "exomol")
 LINE_ENGINES = ("hapi", "fast", "cpp")
+EXOMOL_ENGINES = ("pyexocross", "cpp")  # the first is the default
 
 
 @dataclass(frozen=True)
@@ -379,10 +380,13 @@ class SpectroscopyConfig:
     hitemp_temperatures_k: tuple[float, ...] | None = None
     line_engine: str = "hapi"
     exomol_dir: Path | None = None
+    exomol_engine: str = EXOMOL_ENGINES[0]
 
     def __post_init__(self) -> None:
         if self.line_engine not in LINE_ENGINES:
             raise ValueError(f"line_engine must be one of {LINE_ENGINES}, got {self.line_engine!r}")
+        if self.exomol_engine not in EXOMOL_ENGINES:
+            raise ValueError(f"exomol_engine must be one of {EXOMOL_ENGINES}, got {self.exomol_engine!r}")
         if self.line_source not in LINE_SOURCES:
             raise ValueError(f"line_source must be one of {LINE_SOURCES}, got {self.line_source!r}")
         if self.line_source == "hitemp" and self.hitemp_dir is None:

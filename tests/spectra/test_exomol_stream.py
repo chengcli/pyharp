@@ -124,14 +124,14 @@ def test_a_large_change_of_j_only_affects_the_width(tmp_path):
     line_lists = find_exomol_line_lists(tmp_path, "CO")
     for chunk in tmp_path.glob("*.trans.bz2"):
         chunk.write_bytes(bz2.compress(b"           8            1 1.0E+00\n"))  # J = 0 to 7 at 106.4 cm^-1
-    grid = np.arange(90.0, 125.0, 0.01)
+    grid = np.arange(105.0, 108.0, 0.001)
     result = stream_cross_sections(
         line_lists, grid, [(300.0, 1.0)], molecule_id=5, diluent={"h2": 1.0}, abundance=hapi.abundance, **CONSTANTS
     )
     assert result.transitions_used == 1
     assert any("1 of 1 transitions change J by more than 2" in warning for warning in result.warnings)
     half = grid[result.cross_section[0] > 0.5 * result.cross_section[0].max()]
-    assert (half[-1] - half[0]) / 2.0 == pytest.approx(0.08 * 1.01325 * (296.0 / 300.0) ** 0.6, rel=0.1)
+    assert (half[-1] - half[0]) / 2.0 == pytest.approx(0.08 * (296.0 / 300.0) ** 0.6, rel=0.02)
 
 
 @pytest.mark.parametrize("name", ["a.trans", "a.trans.bz2"])

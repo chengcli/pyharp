@@ -17,7 +17,6 @@ from typing import Callable, Iterator, Mapping, Sequence
 import numpy as np
 
 from .exomol_lines import (
-    BAR_PER_ATM,
     SPEED_OF_LIGHT_CM_S,
     Broadening,
     ExomolLineList,
@@ -211,5 +210,5 @@ def _width_table(
     result = np.zeros((*j_lower.shape, temperatures.size))
     for key, fraction in diluent.items():
         gamma, n = widths[key].evaluate(j_lower, j_upper)
-        result += fraction * BAR_PER_ATM * gamma[..., None] * (T_REF_K / temperatures) ** n[..., None]
+        result += fraction * gamma[..., None] * (T_REF_K / temperatures) ** n[..., None]
     return result

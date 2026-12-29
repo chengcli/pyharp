@@ -24,7 +24,7 @@ from pyharp.spectra.exomol_lines import (
     read_broadening,
     read_states,
 )
-from pyharp.spectra import plot_cli
+from pyharp.spectra import atm_overview, plot_cli
 from pyharp.spectra.hitran_molecule_utils import build_line_provider, download_hitran_lines, load_hitran_line_list, report_exomol_table_size, stream_exomol_lines
 from pyharp.spectra.molecules import (
     EXOMOL_ISOTOPOLOGUES,
@@ -68,7 +68,7 @@ def write_line_list(root, iso="12C-16O", trans=TRANS, name="Test", trans_suffix=
 def config_for(tmp_path, exomol_dir, **overrides):
     options = dict(
         output_path=tmp_path / "out.nc", hitran_cache_dir=tmp_path / "cache", species_name="CO",
-        line_source="exomol", line_engine="fast", exomol_dir=exomol_dir, broadening_composition="H2:1",
+        line_source="exomol", line_engine="fast", exomol_dir=exomol_dir, exomol_engine="cpp", broadening_composition="H2:1",
     )
     return SpectroscopyConfig(**{**options, **overrides})
 
@@ -125,7 +125,7 @@ def test_natural_abundance_counts_equivalent_arrangements():
 def test_dump_computes_species_that_only_exomol_has(tmp_path, monkeypatch, species, iso, variable):
     write_line_list(tmp_path / "db", iso=iso)
     grid = ["--wn-range=2100,2200", "--resolution", "0.1", "--hitran-dir", str(tmp_path / "h")]
-    db = ["--exomol-dir", str(tmp_path / "db")]
+    db = ["--exomol-dir", str(tmp_path / "db"), "--exomol-engine", "cpp"]
     monkeypatch.setattr("sys.argv", ["pyharp-dump", "xsection", "--species", species.lower(), *db, *grid, "--output", str(tmp_path / "a.nc")])
     main()
     alone = xr.load_dataset(tmp_path / "a.nc")
@@ -162,10 +162,10 @@ def test_table_holds_hitran_style_lines(tmp_path):
     c2, nu = 1.4387769, 2147.081
     expected = 0.986544 * 3 * 12.0 / (8 * np.pi * 2.99792458e10 * nu**2 * 0.36 * 296) * (1 - np.exp(-c2 * nu / 296))
     assert lines["sw"][0] == pytest.approx(expected, rel=1e-5)
-    # J" = 0; J" = 1 without a pair record; J" = 1, J' = 2 with one. Widths go from per bar to per atm.
-    np.testing.assert_allclose(lines["gamma_h2"], np.array([0.08, 0.07, 0.09]) * 1.01325)
+    # J" = 0; J" = 1 without a pair record; J" = 1, J' = 2 with one.
+    np.testing.assert_allclose(lines["gamma_h2"], np.array([0.08, 0.07, 0.09]))
     np.testing.assert_allclose(lines["n_h2"], [0.6, 0.5, 0.7])
-    np.testing.assert_allclose(lines["gamma_self"], 0.07 * 1.01325)
+    np.testing.assert_allclose(lines["gamma_self"], 0.07)
     assert metadata["broadeners"] == ["air", "h2", "self"]
 
 
@@ -333,17 +333,63 @@ def test_a_table_larger_than_the_disk_is_refused(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("command", ["overview", "attenuation", "transmission"])
-def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command):
+@pytest.mark.parametrize("engine", [None, "cpp"])
+def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command, engine):
     write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    (tmp_path / "db" / "TiO" / "48Ti-16O__Test.def.json").write_text("{}")  # else it would be downloaded
+    used = []
+
+    def pyexocross(line_lists, grid, states, **options):
+        used.append(states)
+        return np.array([np.full(grid.size, temperature_k * 1.0e-22) for temperature_k, _ in states])
+
+    if engine is None:  # the default is PyExoCross, which CI does not install
+        monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
+        monkeypatch.setattr("pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections", pyexocross)
+        for kernel in ("stream_cross_sections", "voigt_cross_section", "voigt_cross_section_cpp"):
+            monkeypatch.setattr(f"pyharp.spectra.hitran_molecule_utils.{kernel}", lambda *args, **kwargs: pytest.fail("used pyharp's kernel"))
     monkeypatch.setattr("pyharp.spectra.exomol_download.urlopen", lambda *args, **kwargs: pytest.fail("no download is needed"))
     figure = tmp_path / f"figure.{'pdf' if command == 'overview' else 'png'}"
     extra = ["--manifest", str(tmp_path / "sources.json")] if command == "overview" else []
     plot_cli.main([
         command, "--composition", "TiO:0.1,He:0.9", "--exomol-dir", str(tmp_path / "db"), "--hitran-dir", str(tmp_path / "h"),
         "--temperature-k", "1000", "--pressure-bar", "1", "--wn-range=2100,2200", "--output", str(figure), *extra,
+        *(["--exomol-engine", engine] if engine else []),
     ])
     assert figure.stat().st_size > 0
-    assert "TiO lines: EXOMOL table" in capsys.readouterr().out
+    assert len(used) == (engine is None)
+    # Only the overview marks single lines, which needs a table of them.
+    assert ("TiO lines: EXOMOL table" in capsys.readouterr().out) == (command == "overview")
+    assert (tmp_path / "h" / "exomol").exists() == (command == "overview")
+
+
+def test_overview_pages_get_the_exomol_lines_of_their_state_and_range(tmp_path, monkeypatch):
+    write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    (tmp_path / "db" / "TiO" / "48Ti-16O__Test.def.json").write_text("{}")  # else it would be downloaded
+    monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
+    monkeypatch.setattr(
+        "pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections",
+        lambda line_lists, grid, states, **options: np.array([grid * temperature_k for temperature_k, _ in states]),
+    )
+    pages = []
+
+    def compute(tasks):
+        for args, wn_range in tasks:
+            products = atm_overview.compute_mixture_overview_products(args, wn_range=wn_range)
+            pages.append((args.temperature_k, wn_range, products))
+            yield products
+
+    monkeypatch.setattr("pyharp.spectra.atm_overview._parallel_mixture_overview_products", compute)
+    plot_cli.main([
+        "overview", "--composition", "TiO:0.1,He:0.9", "--exomol-dir", str(tmp_path / "db"), "--hitran-dir", str(tmp_path / "h"),
+        "--temperature-k", "500,1000", "--pressure-bar", "1,0.1", "--wn-range=2100,2150", "--wn-range=2150,2200",
+        "--output", str(tmp_path / "figure.pdf"),
+    ])
+    assert [page[:2] for page in pages] == [(t, r) for t in (500.0, 1000.0) for r in ((2100.0, 2150.0), (2150.0, 2200.0))]
+    for temperature_k, _, products in pages:
+        (term,) = products.species_terms
+        np.testing.assert_allclose(term.sigma_line_cm2_molecule, products.spectrum.wavenumber_cm1 * temperature_k)
+        assert term.line_list_wavenumber_cm1.size > 0
 
 
 def test_plot_species_without_hitran_lines_is_a_clear_error(capsys):
@@ -423,7 +469,7 @@ def test_dump_streams_and_matches_the_table(tmp_path, monkeypatch, capsys, comma
         if engine == "fast":  # the reference: a line table and the numpy engine
             monkeypatch.setattr("pyharp.spectra.dump_cli.stream_exomol_species", lambda *args, **kwargs: {})
         monkeypatch.setattr("sys.argv", [
-            "pyharp-dump", command, *target, "--exomol-dir", str(tmp_path / "db"), *(["--line-engine", "fast"] if engine == "fast" else []),
+            "pyharp-dump", command, *target, "--exomol-engine", "cpp", "--exomol-dir", str(tmp_path / "db"), *(["--line-engine", "fast"] if engine == "fast" else []),
             "--hitran-dir", str(tmp_path / engine), "--output", str(tmp_path / f"{engine}.nc"), "--resolution", "0.1",
             "--temperature-k", "300,900", "--pressure-bar", "1,0.01", "--del-temperature-k=-20,0,20",
             "--broadening-composition", "H2:0.8,He:0.2", *(f"--wn-range={lo},{hi}" for lo, hi in ranges),
@@ -436,7 +482,8 @@ def test_dump_streams_and_matches_the_table(tmp_path, monkeypatch, capsys, comma
     assert not (tmp_path / "cpp" / "exomol").exists()
     for fast, cpp in zip(results["fast"], results["cpp"]):
         assert fast.sizes["del_temperature"] == 3 and fast.sizes["pressure"] == 2
-        assert list(fast.variables) == list(cpp.variables) and fast.attrs == cpp.attrs
+        assert list(fast.variables) == list(cpp.variables)
+        assert cpp.attrs == {**fast.attrs, "exomol_line_species": "CO", "exomol_line_engine": "cpp"}
         for name in fast.data_vars:
             np.testing.assert_allclose(cpp[name], fast[name], rtol=1e-9, atol=0.0, err_msg=name)
         varying = [name for name in fast.data_vars if "co" in name and fast[name].dims[-1] == "wavenumber"]
@@ -467,7 +514,7 @@ def test_dump_reports_a_missing_continuum_file_before_streaming(tmp_path, monkey
     monkeypatch.setattr("pyharp.spectra.mt_ckd_h2o.default_mt_ckd_h2o_data_path", lambda: tmp_path / "none.nc")
     monkeypatch.setattr(exomol_stream, "iter_text_blocks", lambda *args: pytest.fail("streamed"))
     monkeypatch.setattr("sys.argv", [
-        "pyharp-dump", "xsection", "--species", "H2O", "--exomol-dir", str(tmp_path / "db"),
+        "pyharp-dump", "xsection", "--species", "H2O", "--exomol-engine", "cpp", "--exomol-dir", str(tmp_path / "db"),
         "--hitran-dir", str(tmp_path / "h"), "--wn-range=2100,2200",
     ])
     with pytest.raises(FileNotFoundError, match="MT_CKD_H2O"):

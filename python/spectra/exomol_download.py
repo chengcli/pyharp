@@ -193,7 +193,7 @@ def _plan_new_species(
         if not transitions:
             ends[stem] = float(definition["dataset"]["transitions"]["max_wavenumber"])
             continue
-        names = [f"{stem}.def", f"{stem}.pf", *transitions]
+        names = [f"{stem}.def", f"{stem}.def.json", f"{stem}.pf", *transitions]
         # The states file marks a line list as present, so it comes last.
         files += _sized(_directory_url(species_name, iso), folder, [f"{iso}__{key}.broad" for key in _BROADENERS], required=False)
         files += _sized(url, folder, [*names, f"{stem}.states.bz2"], required=True)
@@ -248,7 +248,7 @@ class _Progress:
 def _fetch(file: RemoteFile, progress: _Progress, stop: threading.Event) -> None:
     """Download one file, resuming a partial one, and give it its name only when complete."""
     part = file.part
-    for old in file.path.parent.glob(f"{glob.escape(file.path.name)}.*.part"):
+    for old in file.path.parent.glob(f"{glob.escape(file.path.name)}.????????.part"):  # not those of X.def.json for X.def
         if old != part:  # of a version that ExoMol has replaced
             old.unlink()
     for attempt in range(_ATTEMPTS):
@@ -290,12 +290,13 @@ def _confirm(total: int, folder: Path) -> None:
 
 
 def download_missing_exomol_files(
-    exomol_dir: Path, species_names: Iterable[str], wn_ranges: Iterable[tuple[float, float]]
+    exomol_dir: Path, species_names: Iterable[str], wn_ranges: Iterable[tuple[float, float]], *, definitions: bool = False
 ) -> None:
     """Fetch the line lists of species without files, and missing chunks of those with files.
 
     Only transition files within the line wings of ``wn_ranges`` are fetched. Downloads
     above 1 GB ask for confirmation. Complete local line lists need no network access.
+    With ``definitions``, a list without its ``.def.json`` file, which PyExoCross needs, is not complete.
     """
     exomol_dir = Path(exomol_dir)
     ranges = [(max(0.0, lower - LINE_WING_CM1), upper + LINE_WING_CM1) for lower, upper in wn_ranges]
@@ -316,6 +317,10 @@ def download_missing_exomol_files(
         for item in items:
             if abundance(MOLECULE_IDS[name], item.local_iso_id) > 0.0:
                 files += _plan_missing_chunks(name, item, ranges)
+                stem = f"{item.isotopologue}__{item.dataset}"
+                if definitions and not (item.states.parent / f"{stem}.def.json").exists():
+                    url = _directory_url(name, item.isotopologue, item.dataset)
+                    files += _sized(url, item.states.parent, [f"{stem}.def.json"], required=False)
     files = [file for file in files if not (file.path.exists() and file.path.stat().st_size == file.size)]
     if files:
         _download(files, exomol_dir, new_folders)
