@@ -6,8 +6,12 @@ as ``12C-16O``. ``<iso>__<broadener>.broad`` files give pressure broadening. The
 file supplies the default broadening and the wavenumber limit of the list.
 
 ExoMol differs from HITRAN in ways handled here: intensities are for a pure isotopologue
-and are scaled by the HITRAN abundance, and widths are per atm: the 2024 ExoMol release (Tennyson
-et al. 2024) defines them so, and the CO air widths equal those of HITRAN. The ``.def`` files still say per bar.
+and are scaled by the HITRAN abundance. Widths are read per atm, as PyExoCross reads them and as
+the 2024 ExoMol release (Tennyson et al. 2024, Section 4) defines them. The sources disagree: the
+``.def`` files, the 2016 database paper and Barton et al. (2017), the source of the H2O H2 and He
+widths, say per bar. The files settle it where they can be checked: widths taken from HITRAN (CO air)
+equal HITRAN's per-atm values, and the H2O H2 file is the table of Barton et al. converted to per atm.
+The H2O He file is that table unconverted, so its widths are read 1.3% too narrow.
 """
 
 from __future__ import annotations

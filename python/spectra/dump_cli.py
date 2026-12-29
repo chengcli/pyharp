@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from importlib.metadata import PackageNotFoundError, version
 import os
 from pathlib import Path
 import pickle
@@ -1043,8 +1044,25 @@ def _compute_range_temperature_datasets(
         finally:
             for dataset in datasets:
                 dataset.close()
+        stacked.attrs.update(_exomol_attr_values(args, streamed))
         grouped.append((wn_range, stacked, broadening_summaries))
     return grouped
+
+
+def _exomol_attr_values(args: argparse.Namespace, streamed: dict) -> dict[str, str]:
+    """Return attributes that name the calculator of the ExoMol lines and an H2O continuum left out for it."""
+    if not streamed:
+        return {}
+    engine = args.exomol_engine
+    if engine == "pyexocross":
+        try:
+            engine += f" {version('pyexocross')}"
+        except PackageNotFoundError:
+            pass
+    result = {"exomol_line_species": ",".join(streamed), "exomol_line_engine": engine}
+    if "H2O" in streamed and not streamed["H2O"][0][0].fits_mt_ckd:
+        result["h2o_continuum"] = "none: PyExoCross lines keep their value at the 25 cm^-1 cutoff, which MT_CKD requires to be subtracted"
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:

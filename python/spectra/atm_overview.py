@@ -278,7 +278,9 @@ def download_exomol_species(args: argparse.Namespace, parser: argparse.ArgumentP
     if not names:
         return
     try:
-        download_missing_exomol_files(args.exomol_dir, names, wn_ranges)
+        download_missing_exomol_files(
+            args.exomol_dir, names, wn_ranges, definitions=getattr(args, "exomol_engine", None) == "pyexocross"
+        )
     except RuntimeError as exc:
         parser.error(str(exc))
 
@@ -405,7 +407,10 @@ def prepare_line_sources(
     if getattr(args, "exomol_engine", None) == "pyexocross" and any(
         line_source_options(args, name, temperature_k=296.0).get("line_source") == "exomol" for name in species_names
     ):
-        import_pyexocross()  # fail before a long download
+        try:
+            import_pyexocross()  # fail before a long download
+        except RuntimeError as exc:
+            parser.error(str(exc))
     download_exomol_species(args, parser, wn_ranges)
 
 

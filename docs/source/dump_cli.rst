@@ -237,6 +237,9 @@ package of the ExoMol group. It is not installed with pyharp, so install it firs
 
 or, if pyharp is already installed, ``pip install pyexocross beautifulsoup4``. It needs
 Python 3.12 or older and has a GPL-3.0 license. HITRAN and HITEMP lines do not need it.
+pyharp runs PyExoCross on the CPU. PyExoCross unpacks transition files of 1 GB or more
+into a temporary folder. It is made in ``--hitran-dir``, or in the system's temporary
+directory if that path has spaces, and is removed at the end.
 Then ask for ExoMol lines:
 
 .. code-block:: bash
@@ -258,8 +261,9 @@ download large lists first by running the command in a terminal, or answer it
 in the script with ``echo y | pyharp-dump ...``.
 
 You can also put files into the directory yourself, with their original names:
-``.states``, ``.trans``, ``.pf``, ``.def`` or ``.def.json``, and ``.broad``. Then only the
-isotopologues present are included.
+``.states``, ``.trans``, ``.pf``, ``.def``, ``.def.json`` and ``.broad``. Then only the
+isotopologues present are included. PyExoCross needs the ``.def.json`` file, so pyharp
+downloads it if it is missing. The default widths come from the ``.def`` file. Temperatures must lie within the ``.pf`` file.
 
 All lines are summed and no line table is written. The ``pyharp-plot
 overview`` does write a table under ``--hitran-dir``, because it marks single
@@ -273,6 +277,7 @@ ExoMol has no ``.pf`` file for it.
 Lines are cut at 25 cm\ :sup:`-1` from their center. H2O files from ExoMol contain no
 MT_CKD continuum, because PyExoCross cannot subtract the value of each line at the
 cutoff, as that continuum requires. Absorption between the lines may then be too weak.
+The NetCDF attributes ``exomol_line_engine`` and ``h2o_continuum`` record this.
 
 ``--exomol-engine cpp`` uses pyharp's own compiled kernel instead of PyExoCross. It needs
 no extra package, adds the MT_CKD continuum to H2O, and reads the transition files once
@@ -295,7 +300,8 @@ default of the ``.def`` file. If that is empty too, air and self widths stand in
 for each other, and with neither it uses 0.07 cm\ :sup:`-1`/atm with a
 temperature exponent of 0.5. The printed summary says which was used. Check it
 at high pressure, where line widths matter most. PyExoCross also uses 0.07 and 0.5,
-without notice, for lines that a ``.broad`` file does not cover. For HF, for example, the
+without notice, for lines that a ``.broad`` file does not cover, such as lines whose J changes
+by more than 1 when the file lists widths by m. For HF, for example, the
 default is 0.071 cm\ :sup:`-1`/atm while HITRAN gives self widths of 0.60 to
 0.73. Prefer HITRAN lines for H2 at temperatures they cover: its ExoMol files
 have no self widths, and the air widths used instead (0.048 to 0.067) are far

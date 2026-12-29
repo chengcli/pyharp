@@ -290,12 +290,13 @@ def _confirm(total: int, folder: Path) -> None:
 
 
 def download_missing_exomol_files(
-    exomol_dir: Path, species_names: Iterable[str], wn_ranges: Iterable[tuple[float, float]]
+    exomol_dir: Path, species_names: Iterable[str], wn_ranges: Iterable[tuple[float, float]], *, definitions: bool = False
 ) -> None:
     """Fetch the line lists of species without files, and missing chunks of those with files.
 
     Only transition files within the line wings of ``wn_ranges`` are fetched. Downloads
     above 1 GB ask for confirmation. Complete local line lists need no network access.
+    With ``definitions``, a list without its ``.def.json`` file, which PyExoCross needs, is not complete.
     """
     exomol_dir = Path(exomol_dir)
     ranges = [(max(0.0, lower - LINE_WING_CM1), upper + LINE_WING_CM1) for lower, upper in wn_ranges]
@@ -316,6 +317,10 @@ def download_missing_exomol_files(
         for item in items:
             if abundance(MOLECULE_IDS[name], item.local_iso_id) > 0.0:
                 files += _plan_missing_chunks(name, item, ranges)
+                stem = f"{item.isotopologue}__{item.dataset}"
+                if definitions and not (item.states.parent / f"{stem}.def.json").exists():
+                    url = _directory_url(name, item.isotopologue, item.dataset)
+                    files += _sized(url, item.states.parent, [f"{stem}.def.json"], required=False)
     files = [file for file in files if not (file.path.exists() and file.path.stat().st_size == file.size)]
     if files:
         _download(files, exomol_dir, new_folders)

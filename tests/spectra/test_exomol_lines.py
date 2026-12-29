@@ -336,6 +336,7 @@ def test_a_table_larger_than_the_disk_is_refused(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("engine", [None, "cpp"])
 def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, command, engine):
     write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    (tmp_path / "db" / "TiO" / "48Ti-16O__Test.def.json").write_text("{}")  # else it would be downloaded
     used = []
 
     def pyexocross(line_lists, grid, states, **options):
@@ -364,6 +365,7 @@ def test_plot_composition_uses_exomol_lines(tmp_path, monkeypatch, capsys, comma
 
 def test_overview_pages_get_the_exomol_lines_of_their_state_and_range(tmp_path, monkeypatch):
     write_line_list(tmp_path / "db" / "TiO", iso="48Ti-16O")
+    (tmp_path / "db" / "TiO" / "48Ti-16O__Test.def.json").write_text("{}")  # else it would be downloaded
     monkeypatch.setattr("pyharp.spectra.atm_overview.import_pyexocross", lambda: None)
     monkeypatch.setattr(
         "pyharp.spectra.hitran_molecule_utils.pyexocross_cross_sections",
@@ -480,7 +482,8 @@ def test_dump_streams_and_matches_the_table(tmp_path, monkeypatch, capsys, comma
     assert not (tmp_path / "cpp" / "exomol").exists()
     for fast, cpp in zip(results["fast"], results["cpp"]):
         assert fast.sizes["del_temperature"] == 3 and fast.sizes["pressure"] == 2
-        assert list(fast.variables) == list(cpp.variables) and fast.attrs == cpp.attrs
+        assert list(fast.variables) == list(cpp.variables)
+        assert cpp.attrs == {**fast.attrs, "exomol_line_species": "CO", "exomol_line_engine": "cpp"}
         for name in fast.data_vars:
             np.testing.assert_allclose(cpp[name], fast[name], rtol=1e-9, atol=0.0, err_msg=name)
         varying = [name for name in fast.data_vars if "co" in name and fast[name].dims[-1] == "wavenumber"]

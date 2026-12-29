@@ -715,6 +715,7 @@ def stream_exomol_lines(
             cross_section[:, np.searchsorted(grid, band_grid)] = pyexocross_cross_sections(
                 line_lists, band_grid, states_atm, species_name=name, molecule_id=config.molecule_id, diluent=diluent,
                 abundance=abundance, wing_cm1=LINE_WING_CM1, intensity_threshold=config.min_line_strength, workers=workers,
+                work_dir=config.hitran_cache_dir,
             )
         if not cross_section.any():
             raise RuntimeError(no_lines)

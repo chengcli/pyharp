@@ -18,7 +18,7 @@ import xarray as xr
 from .config import SpectroscopyConfig, SpectralBandConfig
 from .dataset_io import write_dataset
 from .hitran_cia_utils import CiaDataset, download_cia_file, parse_cia_file
-from .hitran_molecule_utils import HapiLineProvider, LineDatabase, build_line_provider, download_hitran_lines
+from .hitran_molecule_utils import HapiLineProvider, LineDatabase, build_line_provider, download_hitran_lines, stream_exomol_lines
 from .mt_ckd_h2o import compute_mt_ckd_h2o_continuum_cross_section
 from .hitran_cia_utils import K_BOLTZMANN
 
@@ -137,14 +137,18 @@ def compute_absorption_spectrum(
     """Download/load spectroscopy inputs and compute one-state absorption."""
     config.ensure_directories()
     grid = band.grid()
-    line_db = line_db or download_hitran_lines(config, band)
-    line_provider = build_line_provider(config, line_db)
-    cia_dataset, cia_cross_section_cm2_molecule = _resolve_continuum_sources(
-        config=config,
-        wavenumber_grid_cm1=grid,
-        temperature_k=temperature_k,
-        pressure_pa=pressure_pa,
-    )
+    if line_db is None and config.line_source == "exomol" and config.exomol_engine == "pyexocross":
+        line_provider = stream_exomol_lines(config, [band], [(temperature_k, pressure_pa)])[0][0]
+    else:
+        line_provider = build_line_provider(config, line_db or download_hitran_lines(config, band))
+    cia_dataset = cia_cross_section_cm2_molecule = None
+    if config.hitran_species.name != "H2O" or getattr(line_provider, "fits_mt_ckd", True):
+        cia_dataset, cia_cross_section_cm2_molecule = _resolve_continuum_sources(
+            config=config,
+            wavenumber_grid_cm1=grid,
+            temperature_k=temperature_k,
+            pressure_pa=pressure_pa,
+        )
     return compute_absorption_spectrum_from_sources(
         species_name=config.hitran_species.name,
         wavenumber_grid_cm1=grid,
