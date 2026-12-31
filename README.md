@@ -15,7 +15,7 @@ Pyharp can be installed via ``pip``:
 pip install pyharp
 ```
 
-We support Linux and Mac operation systems with Python version 3.10+.
+We support Linux and Mac operating systems with Python version 3.10+.
 
 ---
 
@@ -94,7 +94,7 @@ pyharp-dump transmission --species H2O --path-length-km 1 --wn-range=20,2500
 ```
 
 ExoMol lines are computed by [PyExoCross](https://github.com/ExoMol/PyExoCross), which is
-not installed with pyharp and has a GPL-3.0 license. Install it first (Python 3.12 or older;
+not installed with pyharp. Install it first (Python 3.12 or older;
 on newer versions use `--exomol-engine cpp`):
 
 ```bash
@@ -200,12 +200,11 @@ dataset. `--cia-model 2011` ignores `--h2-state` for `H2-H2` and `H2-He`, while 
 See the [pyharp-plot CLI documentation](https://pyharp.readthedocs.io/en/latest/plot_cli.html)
 for command-specific options and more examples.
 
-Supported built-in HITRAN line species are `CH4`, `CO2`, `H2`, `H2O`, `H2S`,
-`N2`, and `NH3`. Built-in CIA pair resolution includes the self pairs for these species
-where HITRAN CIA data is configured (`CH4-CH4` is from the alternate set), plus every
-other pair of the HITRAN CIA main set: `CH4-He`, `CO2-Ar`, `CO2-CH4`, `CO2-H2`, `CO2-H2O`, `CO2-He`,
-`H2-CH4` (equilibrium H2 by default), `H2-H`, `H2-He`, `He-H`, `N2-Air`,
-`N2-Ar`, `N2-CH4`, `N2-H2`, `N2-H2O`, `N2-He`, `O2-Air`, `O2-CO2` and `O2-N2`.
+Line calculations take any HITRAN molecule. Built-in CIA pair resolution includes `CH4-CH4`
+(from the alternate set) and every pair of the HITRAN CIA main set: `CH4-He`, `CO2-Ar`,
+`CO2-CH4`, `CO2-CO2`, `CO2-H2`, `CO2-H2O`, `CO2-He`, `H2-CH4` (equilibrium H2 by default),
+`H2-H`, `H2-H2`, `H2-He`, `He-H`, `N2-Air`, `N2-Ar`, `N2-CH4`, `N2-H2`, `N2-H2O`, `N2-He`,
+`N2-N2`, `O2-Air`, `O2-CO2`, `O2-N2` and `O2-O2`.
 `--composition` adds the CIA of every one of these pairs whose two species are in the
 mixture, always with equilibrium H2 for `H2-CH4`. Outside the temperatures of a file the
 nearest one is used, with a warning. Some files cover little: `CO2-He` and `N2-He` only
@@ -268,12 +267,12 @@ to delete the whole directory if you want another build. `cd` to build and `cmak
 cd build
 cmake ..
 ```
-This command tells the cmake command to look for `CMakeFiles.txt` in the parent directory,
+This command tells the cmake command to look for `CMakeLists.txt` in the parent directory,
 and start configuring the compile environment. Then compile the code by
 ```
 make -j4
 ```
-This comman will use 4 cores to compile the code in parallel. Once complete, all
+This command will use 4 cores to compile the code in parallel. Once complete, all
 executable files will be placed in `build/bin`.
 
 ### Build python package locally (dev mode)
@@ -295,7 +294,7 @@ The build is successful if you do not see any error messages.
 ## Contributing
 Contributions are welcome!
 Please open an issue or PR if you’d like to:
-- Find a bug
+- Report a bug
 - Suggest new functions
 - Add examples
 - Improve documentation

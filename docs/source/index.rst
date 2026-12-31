@@ -19,7 +19,7 @@ Introduction
 
 Pyharp module provides a python interface to the C++ version of the HARP (High-performance Atmospheric Radiation Package) program [1]_.
 It contains a minimum set of classes and subroutines for computing the radiative fluxes and radiances for a plane-parallel atmosphere.
-Pyharp is designed with efficiency -- all heavy computations are implemented in C/C++ and wraped with a thin python interface.
+Pyharp is designed with efficiency -- all heavy computations are implemented in C/C++ and wrapped with a thin python interface.
 It can be used standalone to compute multi-column radiative transfer or as a module in other larger programs, both in C/C++ and Python.
 Significant changes have been made to the original `HARP <https://github.com/luminoctum/athena-harp>`_ code as the backend data structure has changed from ``Athena`` to ``PyTorch``.
 
@@ -78,7 +78,7 @@ We use this entry to calculate its molecular weight.
 Next, we specify the opacity sources, which are dictionary entries with the name of the opacity source as the key and its properties as the value.
 In this case, we have two opacity sources:
 
-#. `H2-molecule`, which is a :class:`pyharp.opacity.MultiBand` molecular opacity source with the data file `sonora_2020_feh+000_co_100.data.196.pt` and the dependent species is `H2mix`. We use these information to retrieve the opacity data from the file and calculate species indices in a tensor data.
+#. `H2-molecule`, which is a :class:`pyharp.opacity.MultiBand` molecular opacity source with the data file `sonora_2020_feh+000_co_100.data.196.pt` and the dependent species is `H2mix`. We use this information to retrieve the opacity data from the file and calculate species indices in a tensor data.
 #. `H2-continuum`, which is a :class:`pyharp.opacity.WaveTemp` continuum opacity source with the data files `H2-H2-eq.xiz.pt` and `H2-He-eq.xiz.pt` and the dependent species is also `H2mix`. The data files for continuum absorption are shipped with Pyharp package. The following statement loads the data file directory such that Pyharp can find them:
 
   .. code-block:: python
@@ -96,7 +96,7 @@ Please see the `pydisort <https://pydisort.readthedocs.io/en/latest/>`_ document
 Load modules
 ~~~~~~~~~~~~
 
-Then, we create a python file and load system modules include :mod:`torch`, :mod:`numpy` and :mod:`os`.
+Then, we create a python file and load system modules including :mod:`torch`, :mod:`numpy` and :mod:`os`.
 These provide basic data structures and functions for numerical computation and file handling.
 
 .. code-block:: python
@@ -175,7 +175,7 @@ The following function constructs a simple atmosphere model with a given pressur
         p1bar, T1bar, Tmin = 1.e5, 169., 135.
         pres = torch.logspace(np.log10(pmax), np.log10(pmin), nlyr + 1, dtype=torch.float64)
 
-        # adibatic
+        # adiabatic
         temp = T1bar * torch.pow(pres / p1bar, 2. / 7.)
 
         # isothermal

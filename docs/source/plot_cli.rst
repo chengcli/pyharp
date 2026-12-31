@@ -197,8 +197,8 @@ If a requested HITRAN pair/model/state combination has no configured file,
 pyharp raises an error instead of silently falling back to a different CIA
 dataset.
 
-Use ``--species`` for molecular line calculations. Built-in HITRAN line
-species are ``CH4``, ``CO2``, ``H2``, ``H2O``, ``H2S``, ``N2``, and ``NH3``.
+Use ``--species`` for molecular line calculations. It takes any HITRAN
+molecule, such as ``H2O``, ``CO2``, ``CH4``, or ``HCN``.
 
 Use ``--composition`` for a gas mixture. The format is a comma-separated list
 of ``species:fraction`` terms:

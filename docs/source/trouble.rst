@@ -5,7 +5,7 @@ Pyharp should be properly guarded against most common input errors and most
 states are printable. However, there are issues that may arise from configuring
 radiation bands or from the underlying C++ code, which makes debugging more difficult.
 
-Here are a collection of common issues and how to resolve them:
+Here is a collection of common issues and how to resolve them:
 
 #. bidir_reflectivity issue.
    If you encounter an issue that looks like this:
