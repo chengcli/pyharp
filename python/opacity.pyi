@@ -593,7 +593,7 @@ class Rayleigh:
     """
     Gas Rayleigh-scattering opacity evaluated on the active spectral grid.
 
-    Supported species are H2, He, H2O, CH4, N2, and CO2. The returned
+    Supported species are H2, He, H2O, CH4, N2, O2, CO2, and NH3. The returned
     attenuation is calculated from the molar concentrations in ``conc``.
 
     Examples:

@@ -33,7 +33,7 @@ class RayleighImpl : public torch::nn::Cloneable<RayleighImpl> {
    * tensor contains attenuation [1/m], single-scattering albedo, and Legendre
    * phase-function moments excluding the zeroth moment.
    *
-   * Supported species are H2, He, H2O, CH4, N2, and CO2. H2 uses the
+   * Supported species are H2, He, H2O, CH4, N2, O2, CO2, and NH3. H2 uses the
    * Dalgarno & Williams (1962) expression. Other species are approximated
    * by multiplying the H2 cross section by the constant scale factors
    * given in Pierrehumbert (2010).

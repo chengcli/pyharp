@@ -2,7 +2,7 @@ Built-in opacity sources
 ========================
 
 Pyharp ships with a number of opacity sources that can be used to compute the
-optical properties of the plantary atmosphere.
+optical properties of the planetary atmosphere.
 
 Sonora2020 molecular opacities
 ------------------------------
@@ -42,8 +42,8 @@ Pyharp ships with the following continuum opacity sources for H2 and He:
 * H2-H2-nm.orton.pt
 * H2-He-nm.orton.pt
 
-These are legacy files that have been used the original HARP publication [3]_.
-They are used here in Pyharp to compute the collisional induced absorption (CIA) of H2 and He molecules.
+These are legacy files that were used in the original HARP publication [3]_.
+They are used here in Pyharp to compute the collision-induced absorption (CIA) of H2 and He molecules.
 The following functions have been used to process the legacy CIA data files:
 
 .. automodule:: pyharp.h2_cia_legacy
@@ -55,7 +55,7 @@ NetCDF dump-backed molecular opacities
 --------------------------------------
 
 Pyharp also supports NetCDF dump-backed molecular absorption through the
-``molecule-line`` and ``cia`` opacity types. These readers consume
+``molecule-line`` and ``molecule-cia`` opacity types. These readers consume
 cross-section fields on ``(del_temperature, pressure, wavenumber)`` or any
 equivalent variable-dimension ordering, convert them into the runtime units
 used by the C++ radiative-transfer core, and interpolate on the requested
@@ -65,8 +65,8 @@ Gas Rayleigh scattering
 -----------------------
 
 The ``rayleigh`` opacity type computes gas Rayleigh scattering analytically on
-the active wavelength or wavenumber grid. It supports H2, He, H2O, CH4, N2, CO2,
-and NH3, and returns conservative scattering with the Rayleigh Legendre moments,
+the active wavelength or wavenumber grid. It supports H2, He, H2O, CH4, N2, O2,
+CO2, and NH3, returns conservative scattering with the Rayleigh Legendre moments,
 and is mixed with line and CIA absorption by the radiation band before the
 DISORT calculation.
 
@@ -176,7 +176,7 @@ list.
 
 References
 ----------
-.. [1] Lupu, R., et al. "Correlated k coefficients for H2-He atmospheres; 196 spectral windows and 1460 pressure-temperature points." Zenodo, doi 0.5281/zenodo.5590988 (2021).
+.. [1] Lupu, R., et al. "Correlated k coefficients for H2-He atmospheres; 196 spectral windows and 1460 pressure-temperature points." Zenodo, doi 10.5281/zenodo.5590988 (2021).
 .. [2] Marley, Mark S., et al. "The Sonora brown dwarf atmosphere and evolution models. I. Model description and application to cloudless atmospheres in rainout chemical equilibrium." The Astrophysical Journal 920.2 (2021): 85.
 .. [3] Li, C., Le, T., Zhang, X., & Yung, Y. L. (2018). A high-performance atmospheric radiation package: With applications to the radiative energy budgets of giant planets. Journal of Quantitative Spectroscopy and Radiative Transfer, 217, 353-362.
 .. [4] Dalgarno, A., & Williams, D. A. (1962). The scattering of light by molecular hydrogen. Astrophysical Journal, 136, 690.

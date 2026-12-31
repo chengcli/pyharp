@@ -31,7 +31,7 @@ A complete list of built-in opacity types is given in the table below.
     - Collision-induced absorption binary coefficients on ``(wavenumber, pressure, del_temperature)``
   * - 'rayleigh'
     - Analytic
-    - Gas Rayleigh scattering for H2, He, H2O, CH4, N2, and CO2 on the active spectral grid
+    - Gas Rayleigh scattering for H2, He, H2O, CH4, N2, O2, CO2, and NH3 on the active spectral grid
   * - 'water-liquid-mie'
     - Analytic + bundled table
     - Lorenz--Mie optical properties for spherical liquid-water droplets, using the Segelstein (1981) complex refractive indices by default
@@ -46,13 +46,14 @@ A complete list of built-in opacity types is given in the table below.
     - Frozen ReSPQ quadrature and component optical-property tables
   * - 'multiband-ck'
     - '.pt' (saved by :func:`torch.jit.save`)
-    - Three-dimensional correlated-k opacity lookup table. The axis are
+    - Three-dimensional correlated-k opacity lookup table. The axes are:
 
-      #. wave-mapped correlated-k axis (gaussian quadrature points),
-      #. log pressure in [pa], 3) temperature [k]
+      #. wave-mapped correlated-k axis (Gaussian quadrature points)
+      #. log pressure [Pa]
+      #. temperature [K]
   * - 'wavetemp'
     - '.pt' (saved by :func:`torch.jit.save`)
-    - Two-dimensional continuum opacity lookup table. The axis are:
+    - Two-dimensional continuum opacity lookup table. The axes are:
 
       #. wavelength [um] or wavenumber [cm^{-1}]
       #. temperature [K]
@@ -127,7 +128,7 @@ device synchronization in performance-sensitive calculations.
 Example 1. Compute Sonora2020 molecular opacities
 -------------------------------------------------
 
-Make sure you have download the Sonora2020 database using:
+Make sure you have downloaded the Sonora2020 database using:
 
 .. code-block:: bash
 
@@ -137,7 +138,7 @@ and preprocess the data using:
 
 .. code-block:: python
 
-   from pyharp.sonora import load_sonora_data
+   from pyharp.sonora import load_sonora_data, save_sonora_multiband
    fname = "sonora_2020_feh+000_co_100.data.196"
 
    # load sonora data into a dictionary
@@ -149,7 +150,7 @@ and preprocess the data using:
 This will generate a file called
 ``sonora_2020_feh+000_co_100.data.196.pt`` in the current directory.
 
-Then, we specify the fileds ``type``, ``opacity_files``, and ``species_ids``
+Then, we specify the fields ``type``, ``opacity_files``, and ``species_ids``
 of the :class:`pyharp.opacity.OpacityOptions` class.
 ``species_ids`` is a list of integers that specify the index of the
 dependent species in a multi-dimensional concentration array.
@@ -157,7 +158,8 @@ We will talk about the concentration array later.
 
 .. code-block:: python
 
-   from pyharp import MultiBand, OpacityOptions
+   import torch
+   from pyharp.opacity import MultiBand, OpacityOptions
 
    # create sonora opacity
    op = OpacityOptions().type("multiband-ck")
@@ -201,7 +203,7 @@ The third dimension is the number of layers in each column (4).
 The last dimension is the number of optical properties in the order of extinction coefficient,
 single scattering albedo, and phase function moments.
 
-The dimensions of result calculated by the ``forward`` method of an opacity class will alway be (waves, columns, layers, properties).
+The dimensions of result calculated by the ``forward`` method of an opacity class will always be (waves, columns, layers, properties).
 In the example above, the last dimension is degenerate because :mod:`pyharp.sonora` only treats the molecular absorption.
 
 The ``forward`` method of an opacity class takes two arguments:
@@ -220,7 +222,7 @@ The ``forward`` method of an opacity class takes two arguments:
 By choosing different values for the `conc` argument, the ``forward`` method can be multi-purpose:
 
 #. if `conc` is one, the returned `result` is interpreted as the extinction coefficient in m^2/mol
-#. if `conc` is concentration in mol/m^3, the return `result` is interpreted as the extinction coefficient in 1/m.
+#. if `conc` is concentration in mol/m^3, the returned `result` is interpreted as the extinction coefficient in 1/m.
    You can further multiply it by the layer thickness in m to get the optical thickness of the layer.
 
 Example 2. Compute Hydrogen continuum opacities
@@ -255,11 +257,12 @@ Similar to :ref:`Example 1 <example_sonora>`, we set up the opacity class first:
 For this example, hydrogen-hydrogen continuum and hydrogen-helium continuum
 are stored in two separate files. The fractions of the two molecules are 0.9 and 0.1 respectively within the species id 0.
 
-The continumm absorption is a function of temperature and wavenumber.
+The continuum absorption is a function of temperature and wavenumber.
 Set these fields up like:
 
 .. code-block:: python
 
+  import numpy as np
   import torch
   atm = {
     'temp': torch.tensor([100.0, 300.0, 600.0]).unsqueeze(-1),
@@ -280,7 +283,7 @@ Be aware that we have used the :meth:`torch.Tensor.unsqueeze` method to add back
 Example 3. Add a new opacity
 ----------------------------
 
-One of the most powerful features of Pyharp is the ability to add a new opacity source easily. This is fasciliated by the Just-In-Time (JIT) compilation feature of PyTorch.
+One of the most powerful features of Pyharp is the ability to add a new opacity source easily. This is facilitated by the Just-In-Time (JIT) compilation feature of PyTorch.
 
 JIT compilation scripts (compiles) a python module and saves the binary code to a file. The saved file can be loaded and used in the same way as the built-in opacity sources.
 
